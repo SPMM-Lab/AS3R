@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+
+message: "If you use AS3R in your research, please cite this software."
+
+title: "AS3R: AFM-SEM Multimodal 3D Reconstruction"
+
+type: software
+
+authors:
+  - name: "AS3R Development Team"
+
+version: 0.1.0
+
+date-released: 2026-12-17
+
+license: MIT
+
+repository-code: "https://github.com/SPMM-Lab/AS3R"
+
+keywords:
+  - Atomic Force Microscopy
+  - Scanning Electron Microscopy
+  - AFM
+  - SEM
+  - 3D Reconstruction
+  - Image Registration
+  - Multimodal Fusion
+  - Surface Reconstruction
