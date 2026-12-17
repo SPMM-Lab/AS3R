@@ -1,0 +1,129 @@
+# ==================================
+# Build System
+# ==================================
+
+[build-system]
+
+requires = [
+    "setuptools>=68",
+    "wheel"
+]
+
+build-backend = "setuptools.build_meta"
+
+
+# ==================================
+# Project Metadata
+# ==================================
+
+[project]
+
+name = "as3r"
+
+version = "0.1.0"
+
+description = "AFM-SEM Multimodal 3D Surface Reconstruction"
+
+readme = "README.md"
+
+requires-python = ">=3.10"
+
+license = { text = "MIT" }
+
+authors = [
+    { name = "AS3R Development Team" }
+]
+
+keywords = [
+    "AFM",
+    "SEM",
+    "3D reconstruction",
+    "image registration",
+    "multimodal fusion",
+    "surface reconstruction",
+    "microscopy"
+]
+
+classifiers = [
+    "Development Status :: 3 - Alpha",
+
+    "Intended Audience :: Science/Research",
+
+    "Topic :: Scientific/Engineering :: Image Processing",
+
+    "Topic :: Scientific/Engineering :: Visualization",
+
+    "License :: OSI Approved :: MIT License",
+
+    "Programming Language :: Python :: 3",
+
+    "Programming Language :: Python :: 3.10",
+
+    "Programming Language :: Python :: 3.11",
+
+    "Programming Language :: Python :: 3.12",
+
+    "Operating System :: OS Independent"
+]
+
+
+# ==================================
+# Dependencies
+# ==================================
+
+dependencies = [
+
+    "numpy>=1.24,<2.0",
+
+    "scipy>=1.11",
+
+    "pandas>=2.0",
+
+    "opencv-python-headless>=4.9",
+
+    "scikit-image>=0.22",
+
+    "tifffile>=2024.2",
+
+    "Pillow>=10.0",
+
+    "matplotlib>=3.8",
+
+    "PyYAML>=6.0",
+
+    "tqdm>=4.66"
+
+]
+
+
+# ==================================
+# Command Line Interface
+# ==================================
+
+[project.scripts]
+
+as3r = "as3r.__main__:main"
+
+
+# ==================================
+# Optional Dependencies
+# ==================================
+
+[project.optional-dependencies]
+
+dev = [
+    "pytest>=8.0"
+]
+
+
+# ==================================
+# Package Discovery
+# ==================================
+
+[tool.setuptools.packages.find]
+
+where = ["src"]
+
+include = [
+    "as3r*"
+]

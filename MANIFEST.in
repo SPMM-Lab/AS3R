@@ -1,0 +1,43 @@
+# ==================================
+# Documentation
+# ==================================
+
+include README.md
+include LICENSE
+
+
+# ==================================
+# Source Code
+# ==================================
+
+recursive-include src/as3r *.py
+
+
+# ==================================
+# Examples
+# ==================================
+
+recursive-include examples *.py
+
+
+# ==================================
+# Tests
+# ==================================
+
+recursive-include tests *.py
+
+
+# ==================================
+# Exclude Unnecessary Files
+# ==================================
+
+exclude README_backup.md
+
+prune storage
+prune build
+prune dist
+prune .git
+prune .venv
+
+global-exclude *.py[cod]
+global-exclude .DS_Store
