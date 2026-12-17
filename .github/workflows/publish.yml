@@ -1,0 +1,149 @@
+# ==========================================
+# AS3R - Publish to PyPI
+# ==========================================
+
+name: Publish AS3R to PyPI
+
+
+# ==========================================
+# Trigger
+# ==========================================
+
+on:
+
+  # Automatically publish when a version tag
+  # is pushed to GitHub.
+  push:
+    tags:
+      - "v*"
+
+  # Allow manual publishing of an existing tag.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag to publish, e.g. v0.1.0"
+        required: true
+        type: string
+
+
+# ==========================================
+# Permissions
+# ==========================================
+
+permissions:
+  contents: read
+
+
+# ==========================================
+# Environment Variables
+# ==========================================
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+
+# ==========================================
+# Jobs
+# ==========================================
+
+jobs:
+
+  # ----------------------------------------
+  # 1. Build Python Distributions
+  # ----------------------------------------
+
+  build:
+
+    name: Build Python Distributions
+
+    runs-on: ubuntu-latest
+
+    steps:
+
+      - name: Checkout source code
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Install build tools
+        run: |
+          python -m pip install --upgrade build
+
+      - name: Verify release version
+        run: |
+          python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          tag = os.environ["RELEASE_TAG"]
+
+          if not tag.startswith("v"):
+              raise SystemExit(f"Invalid release tag: {tag}")
+
+          tag_version = tag[1:]
+
+          project = tomllib.loads(
+              Path("pyproject.toml").read_text()
+          )
+
+          project_version = project["project"]["version"]
+
+          print("Git tag:", tag_version)
+          print("Project version:", project_version)
+
+          if tag_version != project_version:
+              raise SystemExit(
+                  "Git tag and pyproject.toml version do not match."
+              )
+
+          print("Version verification successful.")
+          PY
+
+      - name: Build distributions
+        run: |
+          python -m build
+
+      - name: Upload distributions
+        uses: actions/upload-artifact@v5
+        with:
+          name: python-package-distributions
+          path: dist/
+          if-no-files-found: error
+
+
+  # ----------------------------------------
+  # 2. Publish to PyPI
+  # ----------------------------------------
+
+  publish:
+
+    name: Publish to PyPI
+
+    needs: build
+
+    runs-on: ubuntu-latest
+
+    environment:
+      name: pypi
+      url: https://pypi.org/project/as3r/
+
+    permissions:
+      id-token: write
+
+    steps:
+
+      - name: Download distributions
+        uses: actions/download-artifact@v6
+        with:
+          name: python-package-distributions
+          path: dist/
+
+      - name: Publish distributions to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
