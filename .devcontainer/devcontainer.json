@@ -1,0 +1,29 @@
+{
+    "name": "AS3R Development",
+
+    "dockerComposeFile": "../docker/compose.yaml",
+
+    "service": "as3r",
+
+    "workspaceFolder": "/workspace/AS3R",
+
+    "shutdownAction": "stopCompose",
+
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "ms-python.python",
+                "ms-python.vscode-pylance",
+                "ms-toolsai.jupyter",
+                "ms-azuretools.vscode-docker"
+            ],
+            "settings": {
+                "python.defaultInterpreterPath": "/opt/conda/bin/python",
+                "python.terminal.activateEnvironment": false,
+                "editor.formatOnSave": true
+            }
+        }
+    },
+
+    "postCreateCommand": "python --version"
+}

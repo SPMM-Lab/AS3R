@@ -1,0 +1,46 @@
+services:
+
+  as3r:
+
+    # Docker 
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+
+    image: as3r:dev
+
+    container_name: as3r-dev
+
+    working_dir: /workspace/AS3R
+
+    gpus: all
+
+    shm_size: "4gb"
+
+    environment:
+      PYTHONUNBUFFERED: "1"
+
+    volumes:
+      # Mount AS3R source code
+      - ..:/workspace/AS3R
+
+      # Mount raw research data (read-only)
+      - ../../storage/data:/workspace/storage/data:ro
+
+      # Mount processed data
+      - ../../storage/processed:/workspace/storage/processed
+
+      # Mount experimental outputs
+      - ../../storage/outputs:/workspace/storage/outputs
+
+      # Python package cache
+      - as3r-pip-cache:/root/.cache/pip
+
+    command: [ "bash", "-lc", "sleep infinity" ]
+
+    stdin_open: true
+    tty: true
+
+volumes:
+
+  as3r-pip-cache:

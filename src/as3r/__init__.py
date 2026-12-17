@@ -1,17 +1,35 @@
-"""
-AS3R: AFM and SEM 3D Reconstruction.
+"""AS3R: AFM-SEM Multimodal 3D Surface Reconstruction."""
 
-Public API.
-"""
+from importlib.metadata import PackageNotFoundError, version
 
-from .api import (
+# ==================================
+# Package Version
+# ==================================
+
+try:
+    __version__ = version("as3r")
+except PackageNotFoundError:
+    __version__ = "0+unknown"
+
+
+# ==================================
+# Public API
+# ==================================
+
+from as3r.api import (
     PairRegistrationResult,
     ReconstructionResult,
     register_pair,
     reconstruct_pair,
 )
 
+
+# ==================================
+# Public Symbols
+# ==================================
+
 __all__ = [
+    "__version__",
     "PairRegistrationResult",
     "ReconstructionResult",
     "register_pair",
