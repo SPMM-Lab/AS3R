@@ -1,28 +1,42 @@
-[project]
-
-site_name = "AS3R"
-
-site_description = "AFM–SEM 3D Reconstruction"
-
-site_url = "https://spmm-lab.github.io/AS3R/"
-
-repo_url = "https://github.com/SPMM-Lab/AS3R"
-
-edit_uri = "edit/main/docs/"
-
 nav = [
-    "index.md",
-]
+    { "Home" = "index.md" },
 
-[project.theme]
+    { "Algorithms" = [
+        { "Registration" = [
+            "algorithms/registration/manual_affine_registration.md",
+        ]},
 
-variant = "modern"
+        { "Reconstruction" = [
+            "algorithms/reconstruction/height_map_to_mesh.md",
+        ]},
 
-features = [
-    "navigation.tabs",
-    "navigation.sections",
-    "navigation.top",
-    "search.suggest",
-    "search.highlight",
-    "content.action.edit",
+        { "Fusion" = [
+            "algorithms/fusion/texture_mapping.md",
+        ]},
+    ]},
+
+    { "User Guide" = [
+        { "Data Loading" = [
+            "user_guide/data_loading/afm_xyz.md",
+            "user_guide/data_loading/sem_csv.md",
+        ]},
+
+        { "Registration" = [
+            "user_guide/registration/manual_landmark_selection.md",
+            "user_guide/registration/interactive_registration_workflow.md",
+        ]},
+
+        "user_guide/reconstruction_pipeline.md",
+        "user_guide/command_line_interface.md",
+    ]},
+
+    { "API Reference" = [
+        "api/package_interface.md",
+        "api/registration_base.md",
+        "api/pipeline.md",
+    ]},
+
+    { "Visualization" = [
+        "visualization/3d_surface_visualization.md",
+    ]},
 ]
