@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -22,6 +22,10 @@ from as3r.io.sem import load_sem_csv
 from as3r.reconstruction.height_map import (
     height_map_to_mesh,
     save_mesh_ply,
+)
+
+from as3r.reconstruction.joint_bilateral_upsampling import (
+    joint_bilateral_upsampling,
 )
 
 from as3r.registration.manual_affine import (
@@ -58,7 +62,7 @@ class ReconstructionResult:
 
     afm_mesh_path: Path
 
-    textured_mesh_path: Path
+    textured_mesh_path: Path | None
 
     transform_path: Path
 
@@ -72,11 +76,13 @@ class ReconstructionResult:
 
     afm_face_count: int
 
-    textured_vertex_count: int
+    textured_vertex_count: int | None
 
-    textured_face_count: int
+    textured_face_count: int | None
 
-    texture_coverage: float
+    texture_coverage: float | None
+
+    reconstructed_height_map_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -234,8 +240,17 @@ def reconstruct_pair(
     *,
     forward_scan_only: bool = True,
     forward_scan_half: Literal["first", "last"] = "first",
+    enable_texture_mapping: bool = True,
     save_visualizations: bool = True,
     overwrite: bool = False,
+    reconstruction_method: Literal[
+        "original",
+        "joint_bilateral_upsampling",
+    ] = "original",
+    scale_factor: int = 2,
+    radius: int = 2,
+    sigma_spatial: float = 1.0,
+    sigma_range: float = 0.1,
 ) -> ReconstructionResult:
     """
     Reconstruct an AFM 3D surface and map SEM texture onto it.
@@ -300,6 +315,13 @@ def reconstruct_pair(
             "forward_scan_half must be 'first' or 'last'."
         )
 
+    if reconstruction_method not in (
+        "original",
+        "joint_bilateral_upsampling",
+    ):
+        raise ValueError("Unknown reconstruction method.")
+
+
     # ==========================================
     # 2. Prepare Output Directory
     # ==========================================
@@ -310,17 +332,25 @@ def reconstruct_pair(
 
     output_names = [
         "afm_surface.ply",
-        "afm_sem_textured_surface.ply",
-        "transform.npy",
-        "pipeline_metadata.json",
     ]
 
-    if save_visualizations:
+    if enable_texture_mapping:
+        output_names.append("afm_sem_textured_surface.ply")
 
-        output_names.extend([
-            "afm_surface.png",
-            "afm_sem_textured_surface.png",
-        ])
+    output_names.extend([
+        "transform.npy",
+        "pipeline_metadata.json",
+    ])
+
+    if reconstruction_method == "joint_bilateral_upsampling":
+        output_names.append("reconstructed_height_map.npz")
+
+
+    if save_visualizations:
+        output_names.append("afm_surface.png")
+
+        if enable_texture_mapping:
+            output_names.append("afm_sem_textured_surface.png")
 
     existing_files = [
         output_dir / name
@@ -359,11 +389,56 @@ def reconstruct_pair(
     )
 
     # ==========================================
-    # 5. AFM 3D Reconstruction
+    # 5. AFM Height Map Reconstruction
+    # ==========================================
+
+    reconstructed_afm = afm
+
+    # Keep the original registration transform unchanged.
+    texture_transform = transform_matrix.copy()
+
+    reconstructed_height_map_path = None
+
+    if reconstruction_method == "joint_bilateral_upsampling":
+
+        from as3r.reconstruction.joint_bilateral_upsampling import (
+            joint_bilateral_upsampling,
+        )
+
+        result = joint_bilateral_upsampling(
+            afm=afm,
+            sem=sem,
+            afm_to_sem_transform=transform_matrix,
+            scale_factor=scale_factor,
+            radius=radius,
+            sigma_spatial=sigma_spatial,
+            sigma_range=sigma_range,
+        )
+
+        reconstructed_afm = replace(
+            afm,
+            height_map=result.height_map,
+            x_coordinates=result.x_coordinates,
+            y_coordinates=result.y_coordinates,
+            valid_mask=result.valid_mask,
+        )
+
+        reconstructed_height_map_path = (
+            output_dir / "reconstructed_height_map.npz"
+        )
+
+        
+
+        # Adjust the transformation for the
+        # high-resolution AFM pixel coordinates.
+
+        texture_transform[:, :2] /= scale_factor
+    # ==========================================
+    # 6. AFM 3D Reconstruction
     # ==========================================
 
     afm_mesh = height_map_to_mesh(
-        afm
+        reconstructed_afm
     )
 
     afm_mesh_path = (
@@ -376,48 +451,67 @@ def reconstruct_pair(
         height_unit=afm.height_unit,
     )
 
-    # ==========================================
-    # 6. SEM Texture Mapping
-    # ==========================================
+    if reconstructed_height_map_path is not None:
 
-    textured_mesh = map_sem_texture_to_afm(
-        afm=afm,
-        sem=sem,
-        afm_to_sem_transform=transform_matrix,
-    )
+        np.savez_compressed(
+                    reconstructed_height_map_path,
+                    height_map=reconstructed_afm.height_map,
+                    x_coordinates=reconstructed_afm.x_coordinates,
+                    y_coordinates=reconstructed_afm.y_coordinates,
+                    valid_mask=reconstructed_afm.valid_mask,
+                )
 
-    textured_mesh_path = (
-        output_dir / "afm_sem_textured_surface.ply"
-    )
 
-    save_textured_mesh_ply(
-        textured_mesh,
-        textured_mesh_path,
-        height_unit=afm.height_unit,
-    )
 
     # ==========================================
-    # 7. Calculate Texture Coverage
+    # 7. SEM Texture Mapping  (Optional)
     # ==========================================
 
-    source_vertex_count = int(
-        textured_mesh.source_vertex_count
-    )
+    textured_mesh = None
+    textured_mesh_path = None
+    textured_vertex_count = None
+    textured_face_count = None
+    texture_coverage = None
 
-    if source_vertex_count <= 0:
+    if enable_texture_mapping:
 
-        raise ValueError(
-            "The source AFM mesh contains no vertices."
+        textured_mesh = map_sem_texture_to_afm(
+            afm=reconstructed_afm,
+            sem=sem,
+            afm_to_sem_transform=texture_transform,
         )
 
-    textured_vertex_count = len(
-        textured_mesh.vertices
-    )
+        textured_mesh_path = (
+            output_dir / "afm_sem_textured_surface.ply"
+        )
 
-    texture_coverage = (
-        textured_vertex_count
-        / source_vertex_count
-    )
+        save_textured_mesh_ply(
+            textured_mesh,
+            textured_mesh_path,
+            height_unit=afm.height_unit,
+        )
+
+        source_vertex_count = int(
+            textured_mesh.source_vertex_count
+        )
+
+        if source_vertex_count <= 0:
+            raise ValueError(
+                "The source AFM mesh contains no vertices."
+            )
+
+        textured_vertex_count = len(
+            textured_mesh.vertices
+        )
+
+        textured_face_count = len(
+            textured_mesh.faces
+        )
+
+        texture_coverage = (
+            textured_vertex_count
+            / source_vertex_count
+        )
 
     # ==========================================
     # 8. Save Visualizations
@@ -439,15 +533,17 @@ def reconstruct_pair(
             height_unit=afm.height_unit,
         )
 
-        textured_visualization_path = (
-            output_dir / "afm_sem_textured_surface.png"
-        )
+        if textured_mesh is not None:
 
-        save_textured_surface_png(
-            textured_mesh,
-            textured_visualization_path,
-            height_unit=afm.height_unit,
-        )
+            textured_visualization_path = (
+                output_dir / "afm_sem_textured_surface.png"
+            )
+
+            save_textured_surface_png(
+                textured_mesh,
+                textured_visualization_path,
+                height_unit=afm.height_unit,
+            )
 
     # ==========================================
     # 9. Save Transformation Matrix
@@ -477,7 +573,44 @@ def reconstruct_pair(
         & np.isfinite(sem.image)
     )
 
+    reconstructed_valid = (
+        np.asarray(reconstructed_afm.valid_mask, dtype=bool)
+        & np.isfinite(reconstructed_afm.height_map)
+    )
+
     valid_heights = afm.height_map[afm_valid]
+    reconstructed_heights = (
+        reconstructed_afm.height_map[reconstructed_valid]
+    )
+
+    if reconstruction_method == "joint_bilateral_upsampling":
+
+        pipeline = "SEM-guided AFM Height Map Reconstruction"
+
+        limitations = [
+            "Reconstructed heights are estimated values.",
+            "SEM intensity edges may not correspond to actual "
+            "height discontinuities.",
+            "Upsampling does not create new AFM measurements.",
+        ]
+
+    else:
+
+        pipeline = "AFM 3D Reconstruction"
+
+        limitations = [
+            "3D geometry is derived from original AFM measurements.",
+        ]
+
+    if enable_texture_mapping:
+
+        pipeline += " + SEM Texture Mapping"
+
+        limitations.extend([
+            "SEM texture mapping does not increase AFM height resolution.",
+            "Interpolated texture values are not new SEM measurements.",
+        ])
+
 
     metadata = {
 
@@ -485,7 +618,7 @@ def reconstruct_pair(
 
         "experiment_time": datetime.now().isoformat(),
 
-        "pipeline": "AFM 3D Reconstruction + SEM Texture Mapping",
+        "pipeline": pipeline,
 
         "input": {
 
@@ -544,8 +677,25 @@ def reconstruct_pair(
         },
 
         "reconstruction": {
+            "method": reconstruction_method,
 
             "geometry_source": "AFM",
+
+            "original_shape": list(afm.height_map.shape),
+
+            "reconstructed_shape": list(
+                reconstructed_afm.height_map.shape
+            ),
+
+            "height_unit": afm.height_unit,
+            "height_min": (
+                float(reconstructed_heights.min())
+                if reconstructed_heights.size else None
+            ),
+            "height_max": (
+                float(reconstructed_heights.max())
+                if reconstructed_heights.size else None
+            ),
 
             "vertices": len(afm_mesh.vertices),
 
@@ -554,19 +704,7 @@ def reconstruct_pair(
         },
 
         "fusion": {
-
-            "texture_source": "SEM",
-
-            "method": "bilinear_texture_sampling",
-
-            "vertices": textured_vertex_count,
-
-            "faces": len(textured_mesh.faces),
-
-            "vertex_coverage_ratio": float(
-                texture_coverage
-            ),
-
+            "enabled": enable_texture_mapping,
         },
 
         "outputs": {
@@ -582,17 +720,31 @@ def reconstruct_pair(
 
         },
 
-        "limitations": [
-
-            "SEM texture mapping does not increase AFM height resolution.",
-
-            "Interpolated texture values are not new SEM measurements.",
-
-            "3D geometry is derived from original AFM measurements.",
-
-        ],
+        "limitations": limitations,
 
     }
+
+    if reconstruction_method == "joint_bilateral_upsampling":
+
+        metadata["reconstruction"]["parameters"] = {
+            "scale_factor": scale_factor,
+            "radius": radius,
+            "sigma_spatial": sigma_spatial,
+            "sigma_range": sigma_range,
+        }
+
+        metadata["reconstruction"]["guidance_source"] = "SEM"
+
+    if enable_texture_mapping:
+
+        metadata["fusion"].update({
+            "texture_source": "SEM",
+            "method": "bilinear_texture_sampling",
+            "transform_matrix": texture_transform.tolist(),
+            "vertices": textured_vertex_count,
+            "faces": textured_face_count,
+            "vertex_coverage_ratio": texture_coverage,
+        })
 
     metadata_path = (
         output_dir / "pipeline_metadata.json"
@@ -625,6 +777,8 @@ def reconstruct_pair(
 
         afm_visualization_path=afm_visualization_path,
 
+        reconstructed_height_map_path=reconstructed_height_map_path,
+
         textured_visualization_path=textured_visualization_path,
 
         afm_vertex_count=len(afm_mesh.vertices),
@@ -633,7 +787,7 @@ def reconstruct_pair(
 
         textured_vertex_count=textured_vertex_count,
 
-        textured_face_count=len(textured_mesh.faces),
+        textured_face_count=textured_face_count,
 
         texture_coverage=texture_coverage,
 

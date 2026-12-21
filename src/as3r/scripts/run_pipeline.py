@@ -1,34 +1,14 @@
 from __future__ import annotations
 
 import json
+import math
 
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
-import numpy as np
-
-from as3r.config import (
-    AS3RConfig,
-    get_config,
-)
-
-from as3r.io.afm import load_afm_xyz
-from as3r.io.sem import load_sem_csv
-
-from as3r.reconstruction.height_map import (
-    height_map_to_mesh,
-    save_mesh_ply,
-)
-
-from as3r.fusion.texture_mapping import (
-    map_sem_texture_to_afm,
-    save_textured_mesh_ply,
-)
-
-from as3r.visualization.surface import (
-    save_afm_surface_png,
-    save_textured_surface_png,
-)
+from as3r.api import reconstruct_pair
+from as3r.config import get_config
 
 
 # ==========================================
@@ -55,15 +35,13 @@ def input_file_path(
         path = Path(value).expanduser()
 
         if not path.is_file():
-
             print(f"File does not exist: {path}")
-
             continue
 
         return path.resolve()
 
 
-def input_scan_half() -> str:
+def input_scan_half() -> Literal["first", "last"]:
     """
     Select the AFM forward scan region.
     """
@@ -75,119 +53,135 @@ def input_scan_half() -> str:
             "[first/last, default=first]: "
         ).strip().lower()
 
-        if value == "":
+        if value in ("", "first"):
             return "first"
 
-        if value in ("first", "last"):
-            return value
+        if value == "last":
+            return "last"
 
         print("Please enter 'first' or 'last'.")
 
 
 # ==========================================
-# Load Registration Matrix
+# Reconstruction Method
 # ==========================================
 
-def load_transform(
-    transform_path: Path,
-) -> np.ndarray:
+def input_reconstruction_method() -> Literal[
+    "original",
+    "joint_bilateral_upsampling",
+]:
     """
-    Load an AFM-to-SEM affine transformation matrix.
+    Select the AFM height reconstruction method.
     """
 
-    transform = np.load(
-        transform_path,
-        allow_pickle=False,
-    )
+    print("\n========== Reconstruction Method ==========")
 
-    transform = np.asarray(
-        transform,
-        dtype=np.float64,
-    )
+    print("1. Original AFM reconstruction")
+    print("2. Joint bilateral upsampling")
 
-    if transform.shape != (2, 3):
+    while True:
 
-        raise ValueError(
-            "Registration matrix must have shape (2, 3)."
-        )
+        value = input(
+            "\nSelect reconstruction method [1/2, default=1]: "
+        ).strip()
 
-    if not np.isfinite(transform).all():
+        if value in ("", "1"):
+            return "original"
 
-        raise ValueError(
-            "Registration matrix contains invalid values."
-        )
+        if value == "2":
+            return "joint_bilateral_upsampling"
 
-    if abs(np.linalg.det(transform[:, :2])) < 1e-12:
-
-        raise ValueError(
-            "Registration matrix is singular."
-        )
-
-    print("\nRegistration matrix loaded.")
-
-    print(transform)
-
-    return transform
+        print("Please enter 1 or 2.")
 
 
 # ==========================================
-# Load Input Data
+# Parameter Input
 # ==========================================
 
-def load_input_data(
-    afm_path: Path,
-    sem_path: Path,
-    forward_scan_half: str,
-):
+def input_integer(
+    description: str,
+    default: int,
+    minimum: int,
+) -> int:
     """
-    Load AFM and SEM data.
+    Ask the user to enter an integer parameter.
     """
 
-    print("\n========== Loading Data ==========")
+    while True:
 
-    # Load AFM.
+        value = input(
+            f"{description} [default={default}]: "
+        ).strip()
 
-    print("\nLoading AFM...")
+        if not value:
+            return default
 
-    afm = load_afm_xyz(
-        afm_path,
-        forward_scan_only=True,
-        forward_scan_half=forward_scan_half,
-    )
+        try:
+            number = int(value)
 
-    print("AFM loaded successfully.")
+            if number >= minimum:
+                return number
 
-    print("AFM shape:", afm.height_map.shape)
+        except ValueError:
+            pass
 
-    print(
-        "AFM height range:",
-        np.nanmin(afm.height_map),
-        np.nanmax(afm.height_map),
-    )
+        print(
+            f"Please enter an integer >= {minimum}."
+        )
 
-    print(
-        "AFM valid pixels:",
-        int(afm.valid_mask.sum()),
-    )
 
-    # Load SEM.
+def input_positive_float(
+    description: str,
+    default: float,
+) -> float:
+    """
+    Ask the user to enter a positive floating-point parameter.
+    """
 
-    print("\nLoading SEM...")
+    while True:
 
-    sem = load_sem_csv(
-        sem_path
-    )
+        value = input(
+            f"{description} [default={default}]: "
+        ).strip()
 
-    print("SEM loaded successfully.")
+        if not value:
+            return default
 
-    print("SEM shape:", sem.image.shape)
+        try:
+            number = float(value)
 
-    print(
-        "SEM valid pixels:",
-        int(sem.valid_mask.sum()),
-    )
+            if math.isfinite(number) and number > 0:
+                return number
 
-    return afm, sem
+        except ValueError:
+            pass
+
+        print("Please enter a finite positive number.")
+
+
+# ==========================================
+# Texture Mapping
+# ==========================================
+
+def input_texture_mapping() -> bool:
+    """
+    Select whether SEM texture mapping is enabled.
+    """
+
+    while True:
+
+        value = input(
+            "\nEnable SEM texture mapping? "
+            "[y/n, default=y]: "
+        ).strip().lower()
+
+        if value in ("", "y", "yes"):
+            return True
+
+        if value in ("n", "no"):
+            return False
+
+        print("Please enter 'y' or 'n'.")
 
 
 # ==========================================
@@ -205,10 +199,7 @@ def create_run_directory(
         "%Y%m%d_%H%M%S_%f"
     )
 
-    run_dir = (
-        output_root
-        / f"run_{timestamp}"
-    )
+    run_dir = output_root / f"run_{timestamp}"
 
     run_dir.mkdir(
         parents=True,
@@ -219,369 +210,40 @@ def create_run_directory(
 
 
 # ==========================================
-# AFM 3D Reconstruction
-# ==========================================
-
-def reconstruct_afm(
-    afm,
-    run_dir: Path,
-):
-    """
-    Convert AFM height map into a 3D surface mesh.
-    """
-
-    print("\n========== AFM 3D Reconstruction ==========")
-
-    mesh = height_map_to_mesh(
-        afm
-    )
-
-    print("AFM mesh generated.")
-
-    print("Vertices:", len(mesh.vertices))
-
-    print("Faces:", len(mesh.faces))
-
-    # Save PLY.
-
-    ply_path = save_mesh_ply(
-        mesh,
-        run_dir / "afm_surface.ply",
-        height_unit=afm.height_unit,
-    )
-
-    print("AFM mesh saved:", ply_path)
-
-    # Save visualization.
-
-    png_path = save_afm_surface_png(
-        mesh,
-        run_dir / "afm_surface.png",
-        height_unit=afm.height_unit,
-    )
-
-    print("AFM visualization saved:", png_path)
-
-    return mesh
-
-
-# ==========================================
-# AFM-SEM Texture Fusion
-# ==========================================
-
-def fuse_sem_texture(
-    afm,
-    sem,
-    transform: np.ndarray,
-    run_dir: Path,
-):
-    """
-    Map SEM grayscale texture onto AFM 3D geometry.
-    """
-
-    print("\n========== AFM-SEM Texture Fusion ==========")
-
-    textured_mesh = map_sem_texture_to_afm(
-        afm=afm,
-        sem=sem,
-        afm_to_sem_transform=transform,
-    )
-
-    print("Texture mapping completed.")
-
-    print(
-        "Original AFM vertices:",
-        textured_mesh.source_vertex_count,
-    )
-
-    print(
-        "Textured vertices:",
-        len(textured_mesh.vertices),
-    )
-
-    print(
-        "Textured faces:",
-        len(textured_mesh.faces),
-    )
-
-    coverage = (
-        len(textured_mesh.vertices)
-        / textured_mesh.source_vertex_count
-    )
-
-    print(
-        "Texture coverage ratio:",
-        coverage,
-    )
-
-    # Save textured PLY.
-
-    ply_path = save_textured_mesh_ply(
-        textured_mesh,
-        run_dir / "afm_sem_textured_surface.ply",
-        height_unit=afm.height_unit,
-    )
-
-    print("Textured mesh saved:", ply_path)
-
-    # Save textured visualization.
-
-    png_path = save_textured_surface_png(
-        textured_mesh,
-        run_dir / "afm_sem_textured_surface.png",
-        height_unit=afm.height_unit,
-    )
-
-    print("Textured visualization saved:", png_path)
-
-    return textured_mesh, coverage
-
-
-# ==========================================
-# Save Experiment Metadata
-# ==========================================
-
-def save_metadata(
-    config: AS3RConfig,
-    afm,
-    sem,
-    transform,
-    afm_mesh,
-    textured_mesh,
-    coverage,
-    afm_path,
-    sem_path,
-    transform_path,
-    forward_scan_half,
-    run_dir,
-):
-    """
-    Save experiment information for reproducibility.
-    """
-
-    metadata = {
-
-        "project": "AS3R",
-
-        "experiment_time": datetime.now().isoformat(),
-
-        "pipeline": "AFM 3D Reconstruction + SEM Texture Mapping",
-
-        "configuration": config.to_dict(),
-
-        "input": {
-
-            "afm_path": str(afm_path),
-
-            "sem_path": str(sem_path),
-
-            "transform_path": str(transform_path),
-
-            "forward_scan_half": forward_scan_half,
-
-        },
-
-        "registration": {
-
-            "method": "manual_affine",
-
-            "transform_direction": "AFM to SEM",
-
-            "coordinate_convention": {
-
-                "x": "column index",
-
-                "y": "row index",
-
-            },
-
-            "transform_matrix": transform.tolist(),
-
-        },
-
-        "afm": {
-
-            "shape": list(afm.height_map.shape),
-
-            "valid_pixels": int(
-                np.count_nonzero(
-                    afm.valid_mask
-                    & np.isfinite(afm.height_map)
-                )
-            ),
-
-            "height_unit": afm.height_unit,
-
-            "height_min": float(
-                np.nanmin(afm.height_map)
-            ),
-
-            "height_max": float(
-                np.nanmax(afm.height_map)
-            ),
-
-        },
-
-        "sem": {
-
-            "shape": list(sem.image.shape),
-
-            "valid_pixels": int(
-                np.count_nonzero(
-                    sem.valid_mask
-                    & np.isfinite(sem.image)
-                )
-            ),
-
-        },
-
-        "reconstruction": {
-
-            "geometry_source": "AFM",
-
-            "original_vertices": int(
-                len(afm_mesh.vertices)
-            ),
-
-            "original_faces": int(
-                len(afm_mesh.faces)
-            ),
-
-        },
-
-        "fusion": {
-
-            "texture_source": "SEM",
-
-            "method": "bilinear_texture_sampling",
-
-            "textured_vertices": int(
-                len(textured_mesh.vertices)
-            ),
-
-            "textured_faces": int(
-                len(textured_mesh.faces)
-            ),
-
-            "vertex_coverage_ratio": float(
-                coverage
-            ),
-
-        },
-
-        "outputs": {
-
-            "directory": str(run_dir),
-
-            "files": [
-
-                "afm_surface.ply",
-
-                "afm_surface.png",
-
-                "afm_sem_textured_surface.ply",
-
-                "afm_sem_textured_surface.png",
-
-                "transform.npy",
-
-                "pipeline_metadata.json",
-
-            ],
-
-        },
-
-        "limitations": [
-
-            "SEM texture mapping does not increase AFM height resolution.",
-
-            "Interpolated texture values are not new SEM measurements.",
-
-            "3D geometry is derived from original AFM measurements.",
-
-        ],
-
-    }
-
-    metadata_path = (
-        run_dir / "pipeline_metadata.json"
-    )
-
-    with metadata_path.open(
-        "w",
-        encoding="utf-8",
-    ) as file:
-
-        json.dump(
-            metadata,
-            file,
-            indent=4,
-            ensure_ascii=False,
-        )
-
-    return metadata_path
-
-
-# ==========================================
 # Main
 # ==========================================
 
 def main():
 
     print("=" * 60)
-
     print("AS3R - AFM and SEM 3D Reconstruction Pipeline")
-
     print("=" * 60)
 
     # ==========================================
     # 1. Load Configuration
     # ==========================================
 
-    print("\n========== Loading Configuration ==========")
-
     config = get_config()
 
     config.validate_layout()
-
     config.validate_data_dir()
-
     config.ensure_output_dirs()
-
-    print("Project root:", config.project_root)
-
-    print("Storage root:", config.storage_root)
-
-    print("Raw data:", config.data_dir)
-
-    print("Processed:", config.processed_dir)
-
-    print("Outputs:", config.outputs_dir)
-
-    # Reconstruction output directory.
 
     reconstruction_root = (
         config.outputs_dir / "reconstruction"
     )
 
-    print(
-        "\nReconstruction output:",
-        reconstruction_root,
-    )
+    print("\nProject root:", config.project_root)
+    print("Storage root:", config.storage_root)
+    print("Reconstruction output:", reconstruction_root)
 
     # ==========================================
-    # 2. User Input
+    # 2. Input Files
     # ==========================================
 
-    print("\n========== Input Files ==========")
+    afm_path = input_file_path("AFM TXT")
 
-    afm_path = input_file_path(
-        "AFM TXT"
-    )
-
-    sem_path = input_file_path(
-        "SEM CSV"
-    )
+    sem_path = input_file_path("SEM CSV")
 
     transform_path = input_file_path(
         "Registration transform.npy"
@@ -590,7 +252,56 @@ def main():
     forward_scan_half = input_scan_half()
 
     # ==========================================
-    # 3. Create Experiment Directory
+    # 3. Select Reconstruction Method
+    # ==========================================
+
+    reconstruction_method = (
+        input_reconstruction_method()
+    )
+
+    # Default JBU parameters.
+
+    scale_factor = 2
+    radius = 2
+    sigma_spatial = 1.0
+    sigma_range = 0.1
+
+    if reconstruction_method == "joint_bilateral_upsampling":
+
+        print("\n========== JBU Parameters ==========")
+
+        scale_factor = input_integer(
+            "Scale factor",
+            default=2,
+            minimum=2,
+        )
+
+        radius = input_integer(
+            "Neighborhood radius",
+            default=2,
+            minimum=1,
+        )
+
+        sigma_spatial = input_positive_float(
+            "Spatial sigma",
+            default=1.0,
+        )
+
+        sigma_range = input_positive_float(
+            "Range sigma",
+            default=0.1,
+        )
+
+    # ==========================================
+    # 4. Select Texture Mapping
+    # ==========================================
+
+    enable_texture_mapping = (
+        input_texture_mapping()
+    )
+
+    # ==========================================
+    # 5. Create Experiment Directory
     # ==========================================
 
     run_dir = create_run_directory(
@@ -598,119 +309,86 @@ def main():
     )
 
     print("\nExperiment directory:")
-
     print(run_dir)
 
     # ==========================================
-    # 4. Load Data
+    # 6. Run Reconstruction Pipeline
     # ==========================================
 
-    afm, sem = load_input_data(
-        afm_path,
-        sem_path,
-        forward_scan_half,
-    )
+    print("\n========== Reconstruction ==========")
 
-    # ==========================================
-    # 5. Load Registration
-    # ==========================================
-
-    print("\n========== Loading Registration ==========")
-
-    transform = load_transform(
-        transform_path
-    )
-
-    # Save a copy for reproducibility.
-
-    np.save(
-        run_dir / "transform.npy",
-        transform,
-        allow_pickle=False,
-    )
-
-    # ==========================================
-    # 6. AFM 3D Reconstruction
-    # ==========================================
-
-    afm_mesh = reconstruct_afm(
-        afm,
-        run_dir,
-    )
-
-    # ==========================================
-    # 7. SEM Texture Fusion
-    # ==========================================
-
-    textured_mesh, coverage = fuse_sem_texture(
-        afm,
-        sem,
-        transform,
-        run_dir,
-    )
-
-    # ==========================================
-    # 8. Save Metadata
-    # ==========================================
-
-    print("\n========== Saving Metadata ==========")
-
-    metadata_path = save_metadata(
-        config=config,
-        afm=afm,
-        sem=sem,
-        transform=transform,
-        afm_mesh=afm_mesh,
-        textured_mesh=textured_mesh,
-        coverage=coverage,
+    result = reconstruct_pair(
         afm_path=afm_path,
         sem_path=sem_path,
-        transform_path=transform_path,
+        transform=transform_path,
+        output_dir=run_dir,
+        forward_scan_only=True,
         forward_scan_half=forward_scan_half,
-        run_dir=run_dir,
+        reconstruction_method=reconstruction_method,
+        scale_factor=scale_factor,
+        radius=radius,
+        sigma_spatial=sigma_spatial,
+        sigma_range=sigma_range,
+        enable_texture_mapping=enable_texture_mapping,
+        save_visualizations=True,
+        overwrite=False,
     )
 
-    print("Metadata saved:", metadata_path)
+    # ==========================================
+    # 7. Save Configuration Metadata
+    # ==========================================
+
+    metadata = json.loads(
+        result.metadata_path.read_text(
+            encoding="utf-8"
+        )
+    )
+
+    metadata["configuration"] = config.to_dict()
+
+    result.metadata_path.write_text(
+        json.dumps(
+            metadata,
+            indent=4,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
 
     # ==========================================
-    # 9. Summary
+    # 8. Summary
     # ==========================================
 
     print("\n" + "=" * 60)
-
     print("AS3R PIPELINE COMPLETED SUCCESSFULLY")
-
     print("=" * 60)
 
-    print("\nOutput directory:")
+    print("\nReconstruction method:", reconstruction_method)
 
-    print(run_dir)
+    print("Texture mapping:", enable_texture_mapping)
+
+    print("\nAFM vertices:", result.afm_vertex_count)
+
+    print("AFM faces:", result.afm_face_count)
+
+    if result.texture_coverage is not None:
+
+        print(
+            "Texture coverage:",
+            f"{result.texture_coverage:.4%}",
+        )
 
     print("\nGenerated files:")
 
     for path in sorted(run_dir.iterdir()):
 
         if path.is_file():
+            print(f" - {path.name}")
 
-            print(
-                f" - {path.name}"
-            )
-
-    print("\nOriginal AFM vertices:")
-
-    print(len(afm_mesh.vertices))
-
-    print("\nTextured AFM vertices:")
-
-    print(len(textured_mesh.vertices))
-
-    print("\nTexture coverage ratio:")
-
-    print(f"{coverage:.4%}")
+    print("\nOutput directory:", result.output_dir)
 
     print("\nDone.")
 
 
 if __name__ == "__main__":
-
     main()
