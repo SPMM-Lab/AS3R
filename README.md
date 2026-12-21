@@ -146,8 +146,9 @@ them as topography.
 
 ## Documentation
 
-See the [algorithm overview](docs/index.md) for details on landmark-based
-affine registration, AFM mesh generation, and SEM texture mapping.
+The online documentation covers landmark-based affine registration,
+AFM mesh generation, and SEM texture mapping, with algorithm references
+and limitations. [AS3R documentation](https://spmm-lab.github.io/AS3R/)
 
 ## License
 
