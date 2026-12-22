@@ -57,24 +57,15 @@ def input_file_path(description: str) -> Path:
 
 
 def input_scan_half() -> str:
-    """
-    Select which half of the AFM data contains forward scan.
-    """
-
     while True:
-
         value = input(
-            "\nWhich half contains AFM forward scan? "
-            "[first/last, default=first]: "
-        ).strip().lower()
+            "AFM input [first/last/all, default=all]: "
+        ).strip().lower() or "all"
 
-        if value == "":
-            return "first"
-
-        if value in ("first", "last"):
+        if value in ("first", "last", "all"):
             return value
 
-        print("Please enter 'first' or 'last'.")
+        print("Please enter 'first', 'last', or 'all'.")
 
 
 # ==========================================
@@ -88,15 +79,17 @@ def load_input_data():
     afm_path = input_file_path("AFM TXT")
 
     sem_path = input_file_path("SEM CSV")
-
+    
     forward_scan_half = input_scan_half()
-
+    
     print("\nLoading AFM data...")
+
+    split_scan = forward_scan_half in ("first", "last")
 
     afm = load_afm_xyz(
         afm_path,
-        forward_scan_only=True,
-        forward_scan_half=forward_scan_half,
+        forward_scan_only=split_scan,
+        forward_scan_half=forward_scan_half if split_scan else "first",
     )
 
     print("AFM loaded successfully.")

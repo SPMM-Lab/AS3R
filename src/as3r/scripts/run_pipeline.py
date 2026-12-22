@@ -41,25 +41,16 @@ def input_file_path(
         return path.resolve()
 
 
-def input_scan_half() -> Literal["first", "last"]:
-    """
-    Select the AFM forward scan region.
-    """
-
+def input_scan_half() -> str:
     while True:
-
         value = input(
-            "\nWhich half contains AFM forward scan? "
-            "[first/last, default=first]: "
-        ).strip().lower()
+            "AFM input [first/last/all, default=all]: "
+        ).strip().lower() or "all"
 
-        if value in ("", "first"):
-            return "first"
+        if value in ("first", "last", "all"):
+            return value
 
-        if value == "last":
-            return "last"
-
-        print("Please enter 'first' or 'last'.")
+        print("Please enter 'first', 'last', or 'all'.")
 
 
 # ==========================================
