@@ -61,8 +61,8 @@ def build_parser() -> argparse.ArgumentParser:
         "register",
         help="Register an AFM image to a SEM image.",
         description=(
-            "Perform manual landmark-based affine registration "
-            "between AFM and SEM images."
+            "Perform manual landmark-based or VisMatch-based "
+            "automatic registration between AFM and SEM images."
         ),
     )
 

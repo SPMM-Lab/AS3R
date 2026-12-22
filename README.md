@@ -1,6 +1,6 @@
 # AS3R
 
-**AFM–SEM Multimodal 3D Surface Reconstruction**
+**AFM–SEM 3D Reconstruction**
 
 AS3R is a Python package for registering atomic force microscopy (AFM)
 height maps with scanning electron microscopy (SEM) images of the same

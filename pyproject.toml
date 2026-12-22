@@ -22,7 +22,7 @@ name = "as3r"
 
 version = "0.1.0"
 
-description = "AFM-SEM Multimodal 3D Surface Reconstruction"
+description = "AFM-SEM 3D Reconstruction"
 
 readme = "README.md"
 
@@ -79,7 +79,7 @@ dependencies = [
 
     "pandas>=2.0",
 
-    "opencv-python-headless>=4.9",
+    "opencv-python>=4.9,<4.12",
 
     "scikit-image>=0.22",
 
@@ -115,6 +115,9 @@ dev = [
     "pytest>=8.0"
 ]
 
+vismatch = [
+    "vismatch==1.6.0"
+]
 
 # ==================================
 # Package Discovery

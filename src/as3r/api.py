@@ -797,8 +797,15 @@ def reconstruct_pair(
 def register_pair(
     afm_path: str | Path,
     sem_path: str | Path,
-    landmarks: str | Path | LandmarkSet,
+    landmarks: str | Path | LandmarkSet | None = None,
     *,
+    registration_method: Literal[
+        "manual_affine",
+        "vismatch",
+    ] = "manual_affine",
+    matcher_name: str = "minima-loftr",
+    device: str = "cuda",
+    max_image_size: int | None = None,
     output_dir: str | Path | None = None,
     forward_scan_only: bool = True,
     forward_scan_half: Literal["first", "last"] = "first",
@@ -809,7 +816,15 @@ def register_pair(
     overwrite: bool = False,
 ) -> PairRegistrationResult:
     """
-    Register an AFM image to a SEM image using manual landmarks.
+    Register an AFM image to an SEM image.
+
+    Supported registration methods:
+        manual_affine:
+            Manual landmark-based affine registration.
+
+        vismatch:
+            Automatic feature matching using VisMatch,
+            followed by affine registration.
 
     Parameters
     ----------
@@ -820,42 +835,31 @@ def register_pair(
         Path to the SEM CSV file.
 
     landmarks:
-        Path to landmarks.json or an existing LandmarkSet.
+        Landmark JSON path or LandmarkSet.
+        Required for manual_affine registration.
 
-    output_dir:
-        Optional directory for saving registration results.
+    registration_method:
+        Registration backend.
 
-    forward_scan_only:
-        Whether to use only the AFM forward scan.
+    matcher_name:
+        Feature matching model used by VisMatch.
 
-    forward_scan_half:
-        Select the AFM forward scan half.
-        Options: "first" or "last".
+    device:
+        Computing device for VisMatch.
 
-    ransac_reproj_threshold:
-        RANSAC reprojection error threshold in pixels.
-
-    max_iters:
-        Maximum number of RANSAC iterations.
-
-    confidence:
-        Required confidence level for RANSAC.
-
-    refine_iters:
-        Number of refinement iterations.
-
-    overwrite:
-        Whether to overwrite existing AS3R output files.
+    max_image_size:
+        Optional maximum image side length for VisMatch.
+        None preserves the original input image size.
 
     Returns
     -------
-    PairRegistrationResult:
+    PairRegistrationResult
         Registration matrix, registered AFM image,
         overlap mask and metadata.
     """
 
     # ==========================================
-    # 1. Validate Input Paths
+    # 1. Validate Inputs
     # ==========================================
 
     afm_path = _validate_input_file(
@@ -868,10 +872,34 @@ def register_pair(
         "SEM",
     )
 
-    if forward_scan_half not in ("first", "last"):
+    if registration_method not in (
+        "manual_affine",
+        "vismatch",
+    ):
+        raise ValueError(
+            f"Unsupported registration method: "
+            f"{registration_method}"
+        )
 
+    if forward_scan_half not in ("first", "last"):
         raise ValueError(
             "forward_scan_half must be 'first' or 'last'."
+        )
+
+    if (
+        registration_method == "manual_affine"
+        and landmarks is None
+    ):
+        raise ValueError(
+            "landmarks are required for manual_affine registration."
+        )
+
+    if (
+        registration_method == "vismatch"
+        and landmarks is not None
+    ):
+        raise ValueError(
+            "landmarks must not be provided for VisMatch registration."
         )
 
     # ==========================================
@@ -888,111 +916,19 @@ def register_pair(
     # 3. Load SEM
     # ==========================================
 
-    sem = load_sem_csv(
-        sem_path
-    )
+    sem = load_sem_csv(sem_path)
 
-    moving_shape = tuple(
-        afm.height_map.shape
-    )
-
-    reference_shape = tuple(
-        sem.image.shape
-    )
+    moving_shape = tuple(afm.height_map.shape)
+    reference_shape = tuple(sem.image.shape)
 
     # ==========================================
-    # 4. Load Landmarks
-    # ==========================================
-
-    landmarks_path = None
-
-    if isinstance(landmarks, (str, Path)):
-
-        landmarks_path = _validate_input_file(
-            landmarks,
-            "Landmarks JSON",
-        )
-
-        landmark_set = load_landmarks(
-            landmarks_path,
-            moving_shape=moving_shape,
-            reference_shape=reference_shape,
-        )
-
-    elif isinstance(landmarks, LandmarkSet):
-
-        landmark_set = landmarks
-
-        if tuple(landmark_set.moving_shape) != moving_shape:
-
-            raise ValueError(
-                "Landmark moving_shape does not match AFM image shape."
-            )
-
-        if tuple(landmark_set.reference_shape) != reference_shape:
-
-            raise ValueError(
-                "Landmark reference_shape does not match SEM image shape."
-            )
-
-    else:
-
-        raise TypeError(
-            "landmarks must be a JSON path or LandmarkSet."
-        )
-
-    moving_points = np.asarray(
-        landmark_set.moving_points,
-        dtype=np.float64,
-    )
-
-    reference_points = np.asarray(
-        landmark_set.reference_points,
-        dtype=np.float64,
-    )
-
-    if moving_points.ndim != 2 or moving_points.shape[1] != 2:
-
-        raise ValueError(
-            "AFM landmarks must have shape (N, 2)."
-        )
-
-    if reference_points.shape != moving_points.shape:
-
-        raise ValueError(
-            "AFM and SEM landmark arrays must have the same shape."
-        )
-
-    if len(moving_points) < 4:
-
-        raise ValueError(
-            "At least four corresponding landmark pairs are required."
-        )
-
-    if not np.isfinite(moving_points).all():
-
-        raise ValueError(
-            "AFM landmarks contain invalid coordinates."
-        )
-
-    if not np.isfinite(reference_points).all():
-
-        raise ValueError(
-            "SEM landmarks contain invalid coordinates."
-        )
-
-    # ==========================================
-    # 5. Prepare Output Directory
+    # 4. Prepare Output Directory
     # ==========================================
 
     result_dir = None
-
     transform_path = None
-
     registered_afm_path = None
-
     overlap_mask_path = None
-
     metadata_path = None
 
     if output_dir is not None:
@@ -1021,26 +957,126 @@ def register_pair(
                 "Choose another directory or set overwrite=True."
             )
 
-        result_dir.mkdir(
-            parents=True,
-            exist_ok=True,
+    # ==========================================
+    # 5. Registration Parameters
+    # ==========================================
+
+    landmarks_path = None
+
+    registration_kwargs = {
+        "ransac_reproj_threshold": ransac_reproj_threshold,
+        "max_iters": max_iters,
+        "confidence": confidence,
+        "refine_iters": refine_iters,
+    }
+
+    # ==========================================
+    # 6. Select Registration Backend
+    # ==========================================
+
+    if registration_method == "manual_affine":
+
+        # Load manually selected landmarks.
+        if isinstance(landmarks, (str, Path)):
+
+            landmarks_path = _validate_input_file(
+                landmarks,
+                "Landmarks JSON",
+            )
+
+            landmark_set = load_landmarks(
+                landmarks_path,
+                moving_shape=moving_shape,
+                reference_shape=reference_shape,
+            )
+
+        elif isinstance(landmarks, LandmarkSet):
+
+            landmark_set = landmarks
+
+        else:
+
+            raise TypeError(
+                "landmarks must be a JSON path or LandmarkSet."
+            )
+
+        if tuple(landmark_set.moving_shape) != moving_shape:
+            raise ValueError(
+                "Landmark moving_shape does not match "
+                "AFM image shape."
+            )
+
+        if tuple(landmark_set.reference_shape) != reference_shape:
+            raise ValueError(
+                "Landmark reference_shape does not match "
+                "SEM image shape."
+            )
+
+        moving_points = np.asarray(
+            landmark_set.moving_points,
+            dtype=np.float64,
+        )
+
+        reference_points = np.asarray(
+            landmark_set.reference_points,
+            dtype=np.float64,
+        )
+
+        if moving_points.ndim != 2 or moving_points.shape[1] != 2:
+            raise ValueError(
+                "AFM landmarks must have shape (N, 2)."
+            )
+
+        if reference_points.shape != moving_points.shape:
+            raise ValueError(
+                "AFM and SEM landmark arrays must "
+                "have the same shape."
+            )
+
+        if len(moving_points) < 4:
+            raise ValueError(
+                "At least four corresponding landmark "
+                "pairs are required."
+            )
+
+        if not np.isfinite(moving_points).all():
+            raise ValueError(
+                "AFM landmarks contain invalid coordinates."
+            )
+
+        if not np.isfinite(reference_points).all():
+            raise ValueError(
+                "SEM landmarks contain invalid coordinates."
+            )
+
+        registration = ManualAffineRegistration()
+
+        registration_kwargs.update({
+            "moving_points": moving_points,
+            "reference_points": reference_points,
+        })
+
+    elif registration_method == "vismatch":
+
+        # Import VisMatch backend only when requested.
+        from as3r.registration.vismatch import (
+            VisMatchRegistration,
+        )
+
+        registration = VisMatchRegistration(
+            matcher_name=matcher_name,
+            device=device,
+            max_image_size=max_image_size,
         )
 
     # ==========================================
-    # 6. Run Affine Registration
+    # 7. Run Registration
     # ==========================================
 
-    registration = ManualAffineRegistration()
-
     registration_result = registration.register(
-        afm.height_map,
-        sem.image,
-        moving_points=moving_points,
-        reference_points=reference_points,
-        ransac_reproj_threshold=ransac_reproj_threshold,
-        max_iters=max_iters,
-        confidence=confidence,
-        refine_iters=refine_iters,
+        moving=afm.height_map,
+        reference=sem.image,
+        **registration_kwargs,
     )
 
     transform = np.asarray(
@@ -1058,16 +1094,25 @@ def register_pair(
     )
 
     # ==========================================
-    # 7. Collect Registration Metadata
+    # 8. Collect Registration Metadata
     # ==========================================
 
     registration_metadata = _to_jsonable(
         registration_result.metadata
     )
 
-    if not isinstance(registration_metadata, dict):
+    # Retrieve automatically matched points.
+    if registration_method == "vismatch":
 
-        registration_metadata = {}
+        moving_points = np.asarray(
+            registration_metadata["moving_points"],
+            dtype=np.float64,
+        )
+
+        reference_points = np.asarray(
+            registration_metadata["reference_points"],
+            dtype=np.float64,
+        )
 
     inlier_mask = registration_metadata.get(
         "inlier_mask"
@@ -1132,15 +1177,10 @@ def register_pair(
         ),
 
         "ransac": {
-
             "reprojection_threshold": ransac_reproj_threshold,
-
             "max_iters": max_iters,
-
             "confidence": confidence,
-
             "refine_iters": refine_iters,
-
         },
 
         "registration_details": registration_metadata,
@@ -1148,10 +1188,15 @@ def register_pair(
     }
 
     # ==========================================
-    # 8. Save Registration Results
+    # 9. Save Registration Results
     # ==========================================
 
     if result_dir is not None:
+
+        result_dir.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
 
         transform_path = (
             result_dir / "transform.npy"
@@ -1206,7 +1251,7 @@ def register_pair(
         )
 
     # ==========================================
-    # 9. Return Results
+    # 10. Return Results
     # ==========================================
 
     return PairRegistrationResult(

@@ -68,6 +68,64 @@ def input_scan_half() -> str:
         print("Please enter 'first', 'last', or 'all'.")
 
 
+def input_registration_method() -> str:
+
+    print("\n========== Registration Method ==========")
+
+    print("1. Manual Affine Registration")
+    print("2. VisMatch Registration")
+
+    while True:
+
+        value = input(
+            "Select registration method [1/2, default=1]: "
+        ).strip() or "1"
+
+        if value == "1":
+            return "manual_affine"
+
+        if value == "2":
+            return "vismatch"
+
+        print("Please enter 1 or 2.")
+
+
+def input_vismatch_options() -> tuple[str, str, int | None]:
+
+    matcher_name = input(
+        "VisMatch matcher name [default=minima-loftr]: "
+    ).strip() or "minima-loftr"
+
+    device = input(
+        "Computing device [default=cuda]: "
+    ).strip() or "cuda"
+
+    while True:
+
+        value = input(
+            "Maximum image size [default=None]: "
+        ).strip()
+
+        if not value or value.lower() == "none":
+
+            max_image_size = None
+            break
+
+        try:
+
+            max_image_size = int(value)
+
+            if max_image_size > 0:
+                break
+
+        except ValueError:
+            pass
+
+        print("Please enter a positive integer or None.")
+
+    return matcher_name, device, max_image_size
+
+
 # ==========================================
 # Load Data
 # ==========================================
@@ -211,36 +269,87 @@ def prepare_landmarks(
 def run_registration(
     afm,
     sem,
-    landmarks,
+    landmarks=None,
+    *,
+    registration_method: str = "manual_affine",
+    matcher_name: str = "minima-loftr",
+    device: str = "cuda",
+    max_image_size: int | None = None,
 ):
 
     print("\n========== Image Registration ==========")
 
-    registrar = ManualAffineRegistration()
+    print("Registration method:", registration_method)
+
+    # ==========================================
+    # 1. Select Registration Backend
+    # ==========================================
+
+    if registration_method == "manual_affine":
+
+        if landmarks is None:
+            raise ValueError(
+                "Landmarks are required for manual registration."
+            )
+
+        registrar = ManualAffineRegistration()
+
+        registration_kwargs = {
+            "moving_points": landmarks.moving_points,
+            "reference_points": landmarks.reference_points,
+        }
+
+    elif registration_method == "vismatch":
+
+        from as3r.registration.vismatch import (
+            VisMatchRegistration,
+        )
+
+        registrar = VisMatchRegistration(
+            matcher_name=matcher_name,
+            device=device,
+            max_image_size=max_image_size,
+        )
+
+        registration_kwargs = {}
+
+        print("Matcher:", matcher_name)
+        print("Device:", device)
+        print("Maximum image size:", max_image_size)
+
+    else:
+
+        raise ValueError(
+            f"Unsupported registration method: "
+            f"{registration_method}"
+        )
+
+    # ==========================================
+    # 2. Perform Registration
+    # ==========================================
 
     result = registrar.register(
         moving=afm.height_map,
         reference=sem.image,
-        moving_points=landmarks.moving_points,
-        reference_points=landmarks.reference_points,
+        **registration_kwargs,
     )
+
+    # ==========================================
+    # 3. Print Results
+    # ==========================================
 
     print("\nRegistration completed.")
 
     print("\nTransformation matrix:")
-
     print(result.transform)
 
     print("\nRegistration RMSE:")
-
     print(result.metadata["rmse_pixels"])
 
     print("\nNumber of inliers:")
-
     print(result.metadata["num_inliers"])
 
     print("\nOverlap pixels:")
-
     print(int(result.overlap_mask.sum()))
 
     return result
@@ -276,9 +385,30 @@ def save_registration_results(
 
     transform = result.transform
 
-    moving_points = landmarks.moving_points
+    if landmarks is not None:
 
-    reference_points = landmarks.reference_points
+        moving_points = np.asarray(
+            landmarks.moving_points,
+            dtype=np.float64,
+    )
+
+        reference_points = np.asarray(
+            landmarks.reference_points,
+            dtype=np.float64,
+    )
+        
+    else:
+
+        moving_points = np.asarray(
+            result.metadata["moving_points"],
+            dtype=np.float64,
+    )
+         
+        reference_points = np.asarray(
+            result.metadata["reference_points"],
+            dtype=np.float64,
+    )
+
 
     inlier_mask = np.asarray(
         result.metadata["inlier_mask"],
@@ -455,6 +585,8 @@ def save_registration_results(
         "sem_pixel_size_x": sem.pixel_size_x,
 
         "sem_pixel_size_y": sem.pixel_size_y,
+
+        "registration_details": result.metadata,
 
     }
 
@@ -691,62 +823,40 @@ def save_registration_results(
 
     # Plot corresponding points
 
-    for index, (p, q, is_inlier) in enumerate(
-        zip(
-            moving_points,
-            reference_points,
-            inlier_mask,
-        )
+    for ax, points in zip(
+        axes,
+        [moving_points, reference_points],
     ):
-
-        point_color = (
-            "lime" if is_inlier else "red"
-        )
-
-        for ax, point in zip(
-            axes,
-            [p, q],
-        ):
-
+        for mask, color, label in [
+            (inlier_mask, "lime", "RANSAC Inlier"),
+            (~inlier_mask, "red", "RANSAC Outlier"),
+        ]:
             ax.scatter(
-                point[0],
-                point[1],
-                s=70,
-                color=point_color,
-                edgecolors="black",
-                linewidths=0.7,
+                points[mask, 0],
+                points[mask, 1],
+                s=70 if landmarks is not None else 8,
+                color=color,
+                label=label,
+                alpha=0.8,
             )
 
-            ax.text(
-                point[0] + 4,
-                point[1] - 4,
-                str(index + 1),
-                color="white",
-                fontsize=10,
-                bbox={
-                    "facecolor": point_color,
-                    "alpha": 0.8,
-                    "edgecolor": "none",
-                },
-            )
+        # Only display point numbers for manual registration.
+        if landmarks is not None:
 
-    for ax in axes:
+            for index, point in enumerate(points):
 
-        ax.scatter(
-            [],
-            [],
-            color="lime",
-            label="RANSAC Inlier",
-        )
-
-        ax.scatter(
-            [],
-            [],
-            color="red",
-            label="RANSAC Outlier",
-        )
+                ax.text(
+                    point[0] + 4,
+                    point[1] - 4,
+                    str(index + 1),
+                    color="white",
+                    fontsize=10,
+                )
 
         ax.legend(loc="upper right")
+
+    
+    
 
     fig.suptitle(
         "AFM-SEM Corresponding Landmarks"
@@ -793,12 +903,18 @@ def save_registration_results(
 def main():
 
     print("=" * 55)
-
     print("AS3R - AFM and SEM Image Registration")
-
     print("=" * 55)
 
-    # Create a unique experiment directory.
+    # ==========================================
+    # 1. Select Registration Method
+    # ==========================================
+
+    registration_method = input_registration_method()
+
+    # ==========================================
+    # 2. Prepare Output Directory
+    # ==========================================
 
     timestamp = datetime.now().strftime(
         "%Y%m%d_%H%M%S"
@@ -811,27 +927,55 @@ def main():
         exist_ok=False,
     )
 
-    # 1. Load AFM and SEM.
+    # ==========================================
+    # 3. Load AFM and SEM
+    # ==========================================
 
     afm, sem, forward_scan_half = load_input_data()
 
-    # 2. Generate landmark selector.
+    # ==========================================
+    # 4. Prepare Registration Parameters
+    # ==========================================
 
-    landmarks = prepare_landmarks(
-        afm,
-        sem,
-        run_dir,
-    )
+    landmarks = None
 
-    # 3. Perform registration.
+    registration_kwargs = {}
+
+    if registration_method == "manual_affine":
+
+        landmarks = prepare_landmarks(
+            afm,
+            sem,
+            run_dir,
+        )
+
+    elif registration_method == "vismatch":
+
+        matcher_name, device, max_image_size = (
+            input_vismatch_options()
+        )
+
+        registration_kwargs = {
+            "matcher_name": matcher_name,
+            "device": device,
+            "max_image_size": max_image_size,
+        }
+
+    # ==========================================
+    # 5. Perform Registration
+    # ==========================================
 
     result = run_registration(
-        afm,
-        sem,
-        landmarks,
+        afm=afm,
+        sem=sem,
+        landmarks=landmarks,
+        registration_method=registration_method,
+        **registration_kwargs,
     )
 
-    # 4. Save results.
+    # ==========================================
+    # 6. Save Results
+    # ==========================================
 
     save_registration_results(
         afm,
@@ -843,9 +987,7 @@ def main():
     )
 
     print("\n" + "=" * 55)
-
     print("AS3R registration finished successfully.")
-
     print("=" * 55)
 
 
