@@ -9,9 +9,9 @@ type: software
 authors:
   - name: "AS3R Development Team"
 
-version: 0.1.0
+version: 0.2.0
 
-date-released: 2026-12-17
+date-released: 2026-12-23
 
 license: MIT
 
