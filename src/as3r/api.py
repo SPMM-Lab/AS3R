@@ -31,6 +31,10 @@ from as3r.reconstruction.joint_bilateral_upsampling import (
     joint_bilateral_upsampling,
 )
 
+from as3r.reconstruction.upsample_anything import (
+    upsample_anything,
+)
+
 from as3r.registration.manual_affine import (
     ManualAffineRegistration,
 )
@@ -262,6 +266,7 @@ def reconstruct_pair(
     reconstruction_method: Literal[
         "original",
         "joint_bilateral_upsampling",
+        "upsample_anything",
     ] = "original",
     scale_factor: int = 2,
     radius: int = 2,
@@ -315,6 +320,7 @@ def reconstruct_pair(
     if reconstruction_method not in (
         "original",
         "joint_bilateral_upsampling",
+        "upsample_anything",
     ):
         raise ValueError("Unknown reconstruction method.")
 
@@ -332,7 +338,7 @@ def reconstruct_pair(
     if enable_texture_mapping:
         output_names.append("afm_sem_textured_surface.ply")
 
-    if reconstruction_method == "joint_bilateral_upsampling":
+    if reconstruction_method != "original":
         output_names.append("reconstructed_height_map.npz")
 
     if save_visualizations:
@@ -376,24 +382,32 @@ def reconstruct_pair(
             sigma_range=sigma_range,
         )
 
+    elif reconstruction_method == "upsample_anything":
+
+        result = upsample_anything(
+            afm=afm,
+            sem=sem,
+            afm_to_sem_transform=transform_matrix,
+            scale_factor=scale_factor,
+        )
+
+    if reconstruction_method != "original":
+    
         reconstructed_afm = replace(
             afm,
             height_map=result.height_map,
             x_coordinates=result.x_coordinates,
             y_coordinates=result.y_coordinates,
             valid_mask=result.valid_mask,
-        )
-
+            )
+    
         reconstructed_height_map_path = (
             output_dir / "reconstructed_height_map.npz"
-        )
+            )
+    
+        texture_transform[:, :2] /= scale_factor    
 
         
-
-        # Adjust the transformation for the
-        # high-resolution AFM pixel coordinates.
-
-        texture_transform[:, :2] /= scale_factor
     # ==========================================
     # 6. AFM 3D Reconstruction
     # ==========================================
@@ -687,16 +701,21 @@ def reconstruct_pair(
 
     }
 
-    if reconstruction_method == "joint_bilateral_upsampling":
+    if reconstruction_method != "original":
+
+        metadata["reconstruction"]["guidance_source"] = "SEM"
 
         metadata["reconstruction"]["parameters"] = {
             "scale_factor": scale_factor,
+    }
+
+    if reconstruction_method == "joint_bilateral_upsampling":
+
+        metadata["reconstruction"]["parameters"].update({
             "radius": radius,
             "sigma_spatial": sigma_spatial,
             "sigma_range": sigma_range,
-        }
-
-        metadata["reconstruction"]["guidance_source"] = "SEM"
+    })
 
     if enable_texture_mapping:
 

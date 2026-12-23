@@ -380,17 +380,19 @@ def run_register_command() -> None:
 def input_reconstruction_method() -> Literal[
     "original",
     "joint_bilateral_upsampling",
+    "upsample_anything",
 ]:
 
     print("\n========== Reconstruction Method ==========")
 
     print("1. Original AFM reconstruction")
     print("2. Joint bilateral upsampling")
+    print("3. Upsample Anything")
 
     while True:
 
         value = input(
-            "Select reconstruction method [1/2, default=1]: "
+            "Select reconstruction method [1/2/3, default=1]: "
         ).strip() or "1"
 
         if value == "1":
@@ -399,8 +401,10 @@ def input_reconstruction_method() -> Literal[
         if value == "2":
             return "joint_bilateral_upsampling"
 
-        print("Please enter 1 or 2.")
+        if value == "3":
+            return "upsample_anything"
 
+        print("Please enter 1, 2 or 3.")
 
 def input_texture_mapping() -> bool:
 
@@ -437,33 +441,33 @@ def run_reconstruct_command() -> None:
 
     reconstruction_kwargs = {}
 
+    if reconstruction_method != "original":
+
+        reconstruction_kwargs["scale_factor"] = input_integer(
+            "Scale factor",
+            default=2,
+            minimum=2,
+        )
+
     if reconstruction_method == "joint_bilateral_upsampling":
 
         print("\n========== JBU Parameters ==========")
 
-        reconstruction_kwargs = {
-            "scale_factor": input_integer(
-                "Scale factor",
-                default=2,
-                minimum=2,
-            ),
-
+        reconstruction_kwargs.update({
             "radius": input_integer(
                 "Neighborhood radius",
                 default=2,
                 minimum=1,
             ),
-
             "sigma_spatial": input_positive_float(
                 "Spatial sigma",
                 default=1.0,
             ),
-
             "sigma_range": input_positive_float(
                 "Range sigma",
                 default=0.1,
             ),
-        }
+        })
 
     enable_texture_mapping = input_texture_mapping()
 
