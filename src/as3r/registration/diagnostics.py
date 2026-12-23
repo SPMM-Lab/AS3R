@@ -94,8 +94,6 @@ def calculate_landmark_diagnostics(
 
         "inlier_ratio": float(inlier_mask.mean()),
 
-        "rmse_pixels": inlier_rmse,
-
         "inlier_rmse_pixels": inlier_rmse,
 
         "all_points_rmse_pixels": all_points_rmse,
