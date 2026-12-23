@@ -3,7 +3,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
-from scipy.ndimage import map_coordinates
+from as3r.geometry.sampling import bilinear_sample
+from as3r.geometry.transform import (
+    validate_affine_transform,
+    apply_affine_transform,
+)
 
 from as3r.io.afm import AFMData
 from as3r.io.sem import SEMData
@@ -50,11 +54,6 @@ def joint_bilateral_upsampling(
         dtype=np.float64,
     )
 
-    transform = np.asarray(
-        afm_to_sem_transform,
-        dtype=np.float64,
-    )
-
     if height_map.ndim != 2 or sem_image.ndim != 2:
         raise ValueError(
             "AFM and SEM data must be 2D arrays."
@@ -88,16 +87,9 @@ def joint_bilateral_upsampling(
     # 2. Validate parameters
     # ==========================================
 
-    if transform.shape != (2, 3):
-        raise ValueError(
-            "Affine transform must have shape (2, 3)."
-        )
-
-    if not np.isfinite(transform).all():
-        raise ValueError("Invalid affine transform.")
-
-    if abs(np.linalg.det(transform[:, :2])) < 1e-12:
-        raise ValueError("Affine transform is singular.")
+    transform = validate_affine_transform(
+        afm_to_sem_transform
+    )
 
     if not isinstance(scale_factor, int) or scale_factor < 2:
         raise ValueError("scale_factor must be an integer >= 2.")
@@ -131,8 +123,6 @@ def joint_bilateral_upsampling(
             intensity_max - intensity_min
         )
 
-    sem_valid_float = sem_valid.astype(np.float64)
-
     # ==========================================
     # 4. Sample SEM at original AFM positions
     # ==========================================
@@ -146,7 +136,7 @@ def joint_bilateral_upsampling(
 
     source_guide, source_guide_valid = _sample_sem(
         guide,
-        sem_valid_float,
+        sem_valid,
         transform,
         source_x,
         source_y,
@@ -205,7 +195,7 @@ def joint_bilateral_upsampling(
 
         target_guide, target_valid = _sample_sem(
             guide,
-            sem_valid_float,
+            sem_valid,
             transform,
             grid_x,
             grid_y,
@@ -314,36 +304,17 @@ def _sample_sem(
     using bilinear interpolation.
     """
 
-    sem_x = (
-        transform[0, 0] * x
-        + transform[0, 1] * y
-        + transform[0, 2]
+    sem_x, sem_y = apply_affine_transform(
+        transform=transform,
+        x=x,
+        y=y,
     )
 
-    sem_y = (
-        transform[1, 0] * x
-        + transform[1, 1] * y
-        + transform[1, 2]
+    return bilinear_sample(
+        image=image,
+        valid_mask=valid_mask,
+        x=sem_x,
+        y=sem_y,
+        require_all_neighbors=False,
+        fill_value=0.0,
     )
-
-    sampled = map_coordinates(
-        image,
-        [sem_y, sem_x],
-        order=1,
-        mode="constant",
-        cval=0.0,
-        prefilter=False,
-    )
-
-    support = map_coordinates(
-        valid_mask,
-        [sem_y, sem_x],
-        order=1,
-        mode="constant",
-        cval=0.0,
-        prefilter=False,
-    )
-
-    valid = support >= 1.0 - 1e-8
-
-    return sampled, valid

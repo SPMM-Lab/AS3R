@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 from .base import BaseRegistration, RegistrationResult
-from .manual_affine import ManualAffineRegistration
+from .affine import register_affine
 
 
 class VisMatchRegistration(BaseRegistration):
@@ -53,9 +53,7 @@ class VisMatchRegistration(BaseRegistration):
         # Disable VisMatch homography estimation.
         self.matcher.skip_ransac = True
 
-        # Reuse the existing AS3R affine registration.
-        self.affine_registration = ManualAffineRegistration()
-
+       
     def _register(
         self,
         moving: np.ndarray,
@@ -138,11 +136,12 @@ class VisMatchRegistration(BaseRegistration):
             )
 
         # 5. Estimate affine transformation using AS3R.
-        result = self.affine_registration.register(
+        result = register_affine(
             moving=moving,
             reference=reference,
             moving_points=moving_points,
             reference_points=reference_points,
+            method=self.name,
             ransac_reproj_threshold=ransac_reproj_threshold,
             max_iters=max_iters,
             confidence=confidence,
@@ -155,29 +154,15 @@ class VisMatchRegistration(BaseRegistration):
             )
 
         # 6. Collect metadata.
-        metadata = {
-            **result.metadata,
+        result.metadata.update({
             "matcher_name": self.matcher_name,
             "device": self.device,
             "max_image_size": self.max_image_size,
-            "num_matches": len(moving_points),
-            "inlier_ratio": (
-                result.metadata["num_inliers"]
-                / len(moving_points)
-            ),
-            "moving_points": moving_points.tolist(),
-            "reference_points": reference_points.tolist(),
             "transformation_type": "affine",
-        }
+        })
 
-        # 7. Return the unified registration result.
-        return RegistrationResult(
-            registered_moving=result.registered_moving,
-            transform=result.transform,
-            overlap_mask=result.overlap_mask,
-            method=self.name,
-            metadata=metadata,
-        )
+        # 7. Return registration result.
+        return result
 
     def _prepare_image(
         self,

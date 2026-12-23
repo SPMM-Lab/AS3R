@@ -9,20 +9,23 @@ from __future__ import annotations
 
 import json
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
 
-from as3r.io.afm import load_afm_xyz
-from as3r.io.sem import load_sem_csv
+from as3r.io.afm import AFMData
+from as3r.io.sem import SEMData
 
-from as3r.reconstruction.height_map import (
-    height_map_to_mesh,
-    save_mesh_ply,
+from as3r.geometry.transform import (
+    validate_affine_transform,
+    validate_affine_correspondences,
 )
+
+
+from as3r.reconstruction.height_map import height_map_to_mesh
 
 from as3r.reconstruction.joint_bilateral_upsampling import (
     joint_bilateral_upsampling,
@@ -37,16 +40,22 @@ from as3r.registration.landmarks import (
     load_landmarks,
 )
 
-from as3r.fusion.texture_mapping import (
-    map_sem_texture_to_afm,
-    save_textured_mesh_ply,
+from as3r.registration.diagnostics import (
+    save_landmark_residuals_csv,
 )
+
+from as3r.fusion.texture_mapping import map_sem_texture_to_mesh
 
 from as3r.visualization.surface import (
     save_afm_surface_png,
     save_textured_surface_png,
 )
 
+from as3r.visualization.registration_plots import (
+    save_registration_visualizations,
+)
+
+from as3r.io.ply import save_mesh_ply
 
 # ==========================================
 # Result Data Structure
@@ -109,6 +118,11 @@ class PairRegistrationResult:
 
     metadata_path: Path | None
 
+    visualization_paths: dict[str, Path] = field(
+        default_factory=dict
+    )
+
+    landmark_residuals_path: Path | None = None
 
 # ==========================================
 # Internal Helpers
@@ -131,6 +145,41 @@ def _validate_input_file(
         )
 
     return path.resolve()
+
+def _validate_output_directory(
+    output_dir: str | Path,
+    output_names: list[str],
+    *,
+    overwrite: bool = False,
+) -> Path:
+    """
+    Validate the output directory and check whether
+    existing output files can be overwritten.
+    """
+
+    output_dir = Path(output_dir).expanduser().resolve()
+
+    if output_dir.exists() and not output_dir.is_dir():
+        raise NotADirectoryError(
+            f"Invalid output directory: {output_dir}"
+        )
+
+    if not overwrite:
+
+        existing_files = [
+            name
+            for name in output_names
+            if (output_dir / name).exists()
+        ]
+
+        if existing_files:
+            raise FileExistsError(
+                f"Output files already exist in {output_dir}: "
+                f"{', '.join(existing_files)}. "
+                "Choose another directory or set overwrite=True."
+            )
+
+    return output_dir
 
 
 def _to_jsonable(value: Any) -> Any:
@@ -168,18 +217,9 @@ def _load_transform(
     """
     Load and validate an AFM-to-SEM affine transformation.
 
-    Parameters
-    ----------
-    transform:
-        A path to a .npy file or a 2x3 NumPy array.
-
-    Returns
-    -------
-    transform_matrix:
-        Validated affine transformation matrix.
-
-    transform_source:
-        Original transformation file path, if provided.
+    Returns:
+        transform_matrix: Validated affine transformation.
+        transform_source: Original file path, if provided.
     """
 
     transform_source = None
@@ -202,44 +242,20 @@ def _load_transform(
 
         matrix = transform
 
-    matrix = np.asarray(
-        matrix,
-        dtype=np.float64,
-    )
-
-    if matrix.shape != (2, 3):
-
-        raise ValueError(
-            "The affine transformation must have shape (2, 3)."
-        )
-
-    if not np.isfinite(matrix).all():
-
-        raise ValueError(
-            "The transformation matrix contains invalid values."
-        )
-
-    if abs(np.linalg.det(matrix[:, :2])) < 1e-12:
-
-        raise ValueError(
-            "The transformation matrix is singular."
-        )
+    matrix = validate_affine_transform(matrix)
 
     return matrix, transform_source
-
 
 # ==========================================
 # Public API
 # ==========================================
 
 def reconstruct_pair(
-    afm_path: str | Path,
-    sem_path: str | Path,
+    afm: AFMData,
+    sem: SEMData,
     transform: str | Path | np.ndarray,
     output_dir: str | Path,
     *,
-    forward_scan_only: bool = True,
-    forward_scan_half: Literal["first", "last"] = "first",
     enable_texture_mapping: bool = True,
     save_visualizations: bool = True,
     overwrite: bool = False,
@@ -272,13 +288,9 @@ def reconstruct_pair(
     output_dir:
         Directory for saving reconstruction results.
 
-    forward_scan_only:
-        Whether to use only the AFM forward scan.
-
-    forward_scan_half:
-        Select the half containing the forward scan.
-        Options: "first" or "last".
-
+    afm_region:
+        Select the AFM region.
+        
     save_visualizations:
         Whether to save PNG visualizations.
 
@@ -295,25 +307,10 @@ def reconstruct_pair(
     # 1. Validate Input Paths
     # ==========================================
 
-    afm_path = _validate_input_file(
-        afm_path,
-        "AFM",
-    )
-
-    sem_path = _validate_input_file(
-        sem_path,
-        "SEM",
-    )
 
     transform_matrix, transform_source = _load_transform(
         transform
     )
-
-    if forward_scan_half not in ("first", "last"):
-
-        raise ValueError(
-            "forward_scan_half must be 'first' or 'last'."
-        )
 
     if reconstruction_method not in (
         "original",
@@ -326,25 +323,17 @@ def reconstruct_pair(
     # 2. Prepare Output Directory
     # ==========================================
 
-    output_dir = Path(
-        output_dir
-    ).expanduser().resolve()
-
     output_names = [
         "afm_surface.ply",
+        "transform.npy",
+        "pipeline_metadata.json",
     ]
 
     if enable_texture_mapping:
         output_names.append("afm_sem_textured_surface.ply")
 
-    output_names.extend([
-        "transform.npy",
-        "pipeline_metadata.json",
-    ])
-
     if reconstruction_method == "joint_bilateral_upsampling":
         output_names.append("reconstructed_height_map.npz")
-
 
     if save_visualizations:
         output_names.append("afm_surface.png")
@@ -352,41 +341,17 @@ def reconstruct_pair(
         if enable_texture_mapping:
             output_names.append("afm_sem_textured_surface.png")
 
-    existing_files = [
-        output_dir / name
-        for name in output_names
-        if (output_dir / name).exists()
-    ]
-
-    if existing_files and not overwrite:
-
-        raise FileExistsError(
-            "AS3R output files already exist. "
-            "Choose another output directory or set overwrite=True."
-        )
+    output_dir = _validate_output_directory(
+        output_dir=output_dir,
+        output_names=output_names,
+        overwrite=overwrite,
+    )
 
     output_dir.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    # ==========================================
-    # 3. Load AFM
-    # ==========================================
-
-    afm = load_afm_xyz(
-        afm_path,
-        forward_scan_only=forward_scan_only,
-        forward_scan_half=forward_scan_half,
-    )
-
-    # ==========================================
-    # 4. Load SEM
-    # ==========================================
-
-    sem = load_sem_csv(
-        sem_path
-    )
 
     # ==========================================
     # 5. AFM Height Map Reconstruction
@@ -400,10 +365,6 @@ def reconstruct_pair(
     reconstructed_height_map_path = None
 
     if reconstruction_method == "joint_bilateral_upsampling":
-
-        from as3r.reconstruction.joint_bilateral_upsampling import (
-            joint_bilateral_upsampling,
-        )
 
         result = joint_bilateral_upsampling(
             afm=afm,
@@ -446,8 +407,9 @@ def reconstruct_pair(
     )
 
     save_mesh_ply(
-        afm_mesh,
-        afm_mesh_path,
+        vertices=afm_mesh.vertices,
+        faces=afm_mesh.faces,
+        path=afm_mesh_path,
         height_unit=afm.height_unit,
     )
 
@@ -475,8 +437,8 @@ def reconstruct_pair(
 
     if enable_texture_mapping:
 
-        textured_mesh = map_sem_texture_to_afm(
-            afm=reconstructed_afm,
+        textured_mesh = map_sem_texture_to_mesh(
+            mesh=afm_mesh,
             sem=sem,
             afm_to_sem_transform=texture_transform,
         )
@@ -485,9 +447,13 @@ def reconstruct_pair(
             output_dir / "afm_sem_textured_surface.ply"
         )
 
-        save_textured_mesh_ply(
-            textured_mesh,
-            textured_mesh_path,
+        save_mesh_ply(
+            vertices=textured_mesh.vertices,
+            faces=textured_mesh.faces,
+            path=textured_mesh_path,
+            colors=textured_mesh.colors,
+            sem_intensity=textured_mesh.sem_intensity,
+            texture_coordinates=textured_mesh.texture_coordinates,
             height_unit=afm.height_unit,
         )
 
@@ -622,17 +588,14 @@ def reconstruct_pair(
 
         "input": {
 
-            "afm_path": str(afm_path),
+            "afm_path": str(afm.source_path),
 
-            "sem_path": str(sem_path),
+            "sem_path": str(sem.source_path),
 
             "transform_source": transform_source,
 
-            "forward_scan_only": forward_scan_only,
-
-            "forward_scan_half": forward_scan_half,
-
         },
+
 
         "registration": {
 
@@ -795,8 +758,8 @@ def reconstruct_pair(
 
 
 def register_pair(
-    afm_path: str | Path,
-    sem_path: str | Path,
+    afm: AFMData,
+    sem: SEMData,
     landmarks: str | Path | LandmarkSet | None = None,
     *,
     registration_method: Literal[
@@ -807,12 +770,11 @@ def register_pair(
     device: str = "cuda",
     max_image_size: int | None = None,
     output_dir: str | Path | None = None,
-    forward_scan_only: bool = True,
-    forward_scan_half: Literal["first", "last"] = "first",
     ransac_reproj_threshold: float = 3.0,
     max_iters: int = 2000,
     confidence: float = 0.99,
     refine_iters: int = 10,
+    save_visualizations: bool = True,
     overwrite: bool = False,
 ) -> PairRegistrationResult:
     """
@@ -862,16 +824,6 @@ def register_pair(
     # 1. Validate Inputs
     # ==========================================
 
-    afm_path = _validate_input_file(
-        afm_path,
-        "AFM",
-    )
-
-    sem_path = _validate_input_file(
-        sem_path,
-        "SEM",
-    )
-
     if registration_method not in (
         "manual_affine",
         "vismatch",
@@ -881,10 +833,6 @@ def register_pair(
             f"{registration_method}"
         )
 
-    if forward_scan_half not in ("first", "last"):
-        raise ValueError(
-            "forward_scan_half must be 'first' or 'last'."
-        )
 
     if (
         registration_method == "manual_affine"
@@ -902,21 +850,6 @@ def register_pair(
             "landmarks must not be provided for VisMatch registration."
         )
 
-    # ==========================================
-    # 2. Load AFM
-    # ==========================================
-
-    afm = load_afm_xyz(
-        afm_path,
-        forward_scan_only=forward_scan_only,
-        forward_scan_half=forward_scan_half,
-    )
-
-    # ==========================================
-    # 3. Load SEM
-    # ==========================================
-
-    sem = load_sem_csv(sem_path)
 
     moving_shape = tuple(afm.height_map.shape)
     reference_shape = tuple(sem.image.shape)
@@ -930,32 +863,36 @@ def register_pair(
     registered_afm_path = None
     overlap_mask_path = None
     metadata_path = None
+    landmark_residuals_path = None
+
+    visualization_paths: dict[str, Path] = {}
 
     if output_dir is not None:
-
-        result_dir = Path(
-            output_dir
-        ).expanduser().resolve()
 
         output_names = [
             "transform.npy",
             "registered_afm.npy",
             "overlap_mask.npy",
             "registration_metadata.json",
+            "landmark_residuals.csv",
         ]
 
-        existing_files = [
-            result_dir / name
-            for name in output_names
-            if (result_dir / name).exists()
-        ]
+        if save_visualizations:
 
-        if existing_files and not overwrite:
+            output_names.extend([
+                "afm_original.png",
+                "sem_original.png",
+                "registered_afm.png",
+                "registration_overlay.png",
+                "landmark_diagnostics.png",
+            ])
 
-            raise FileExistsError(
-                "Registration output files already exist. "
-                "Choose another directory or set overwrite=True."
-            )
+        result_dir = _validate_output_directory(
+            output_dir=output_dir,
+            output_names=output_names,
+            overwrite=overwrite,
+        )
+        
 
     # ==========================================
     # 5. Registration Parameters
@@ -1012,43 +949,14 @@ def register_pair(
                 "SEM image shape."
             )
 
-        moving_points = np.asarray(
-            landmark_set.moving_points,
-            dtype=np.float64,
+        moving_points, reference_points = validate_affine_correspondences(
+            moving_points=landmark_set.moving_points,
+            reference_points=landmark_set.reference_points,
+            moving_shape=moving_shape,
+            reference_shape=reference_shape,
+            min_points=4,
         )
-
-        reference_points = np.asarray(
-            landmark_set.reference_points,
-            dtype=np.float64,
-        )
-
-        if moving_points.ndim != 2 or moving_points.shape[1] != 2:
-            raise ValueError(
-                "AFM landmarks must have shape (N, 2)."
-            )
-
-        if reference_points.shape != moving_points.shape:
-            raise ValueError(
-                "AFM and SEM landmark arrays must "
-                "have the same shape."
-            )
-
-        if len(moving_points) < 4:
-            raise ValueError(
-                "At least four corresponding landmark "
-                "pairs are required."
-            )
-
-        if not np.isfinite(moving_points).all():
-            raise ValueError(
-                "AFM landmarks contain invalid coordinates."
-            )
-
-        if not np.isfinite(reference_points).all():
-            raise ValueError(
-                "SEM landmarks contain invalid coordinates."
-            )
-
+        
         registration = ManualAffineRegistration()
 
         registration_kwargs.update({
@@ -1073,9 +981,27 @@ def register_pair(
     # 7. Run Registration
     # ==========================================
 
+    if afm.valid_mask.shape != afm.height_map.shape:
+        raise ValueError("Invalid AFM mask shape.")
+
+    if sem.valid_mask.shape != sem.image.shape:
+        raise ValueError("Invalid SEM mask shape.")
+
+    moving = np.where(
+        afm.valid_mask & np.isfinite(afm.height_map),
+        afm.height_map,
+        np.nan,
+    )
+
+    reference = np.where(
+        sem.valid_mask & np.isfinite(sem.image),
+        sem.image,
+        np.nan,
+    )
+
     registration_result = registration.register(
-        moving=afm.height_map,
-        reference=sem.image,
+        moving=moving,
+        reference=reference,
         **registration_kwargs,
     )
 
@@ -1094,71 +1020,50 @@ def register_pair(
     )
 
     # ==========================================
-    # 8. Collect Registration Metadata
+    # Collect Registration Metadata
     # ==========================================
 
     registration_metadata = _to_jsonable(
         registration_result.metadata
     )
 
-    # Retrieve automatically matched points.
-    if registration_method == "vismatch":
-
-        moving_points = np.asarray(
-            registration_metadata["moving_points"],
-            dtype=np.float64,
-        )
-
-        reference_points = np.asarray(
-            registration_metadata["reference_points"],
-            dtype=np.float64,
-        )
-
-    inlier_mask = registration_metadata.get(
-        "inlier_mask"
+    moving_points = np.asarray(
+        registration_metadata["moving_points"],
+        dtype=np.float64,
     )
 
-    if inlier_mask is not None:
+    reference_points = np.asarray(
+        registration_metadata["reference_points"],
+        dtype=np.float64,
+    )
 
-        num_inliers = int(
-            np.count_nonzero(inlier_mask)
-        )
-
-    else:
-
-        num_inliers = registration_metadata.get(
-            "num_inliers"
-        )
+    inlier_mask = np.asarray(
+        registration_metadata["inlier_mask"],
+        dtype=bool,
+    )
 
     overlap_pixels = int(
         np.count_nonzero(overlap_mask)
     )
 
     metadata = {
+        **registration_metadata,
 
         "project": "AS3R",
 
         "method": registration_result.method,
 
-        "moving_image": str(afm_path),
+        "moving_image": str(afm.source_path),
 
-        "reference_image": str(sem_path),
+        "reference_image": str(sem.source_path),
 
         "moving_shape": list(moving_shape),
 
         "reference_shape": list(reference_shape),
 
-        "forward_scan_only": forward_scan_only,
-
-        "forward_scan_half": forward_scan_half,
-
         "transform_direction": "AFM to SEM",
 
         "transform_matrix": transform.tolist(),
-
-        "num_points": len(moving_points),
-
-        "num_inliers": num_inliers,
 
         "overlap_pixels": overlap_pixels,
 
@@ -1166,9 +1071,11 @@ def register_pair(
             overlap_pixels / sem.image.size
         ),
 
-        "moving_points": moving_points.tolist(),
+        "afm_height_unit": afm.height_unit,
 
-        "reference_points": reference_points.tolist(),
+        "sem_pixel_size_x": sem.pixel_size_x,
+
+        "sem_pixel_size_y": sem.pixel_size_y,
 
         "landmarks_path": (
             str(landmarks_path)
@@ -1182,9 +1089,6 @@ def register_pair(
             "confidence": confidence,
             "refine_iters": refine_iters,
         },
-
-        "registration_details": registration_metadata,
-
     }
 
     # ==========================================
@@ -1232,14 +1136,41 @@ def register_pair(
             allow_pickle=False,
         )
 
+        landmark_residuals_path = save_landmark_residuals_csv(
+            diagnostics=registration_metadata,
+            path=result_dir / "landmark_residuals.csv",
+        )
+
+        if save_visualizations:
+
+            visualization_paths = save_registration_visualizations(
+                afm=afm,
+                sem=sem,
+                registered_afm=registered_afm,
+                overlap_mask=overlap_mask,
+                output_dir=result_dir,
+                moving_points=moving_points,
+                reference_points=reference_points,
+                inlier_mask=inlier_mask,
+                annotate_points=(
+                    registration_method == "manual_affine"
+            ),
+        )
+
         metadata["output_dir"] = str(result_dir)
 
         metadata["outputs"] = [
-            "transform.npy",
-            "registered_afm.npy",
-            "overlap_mask.npy",
-            "registration_metadata.json",
+                transform_path.name,
+                registered_afm_path.name,
+                overlap_mask_path.name,
+                metadata_path.name,
+                landmark_residuals_path.name,
         ]
+
+        metadata["outputs"].extend(
+                path.name
+                for path in visualization_paths.values()
+        )
 
         metadata_path.write_text(
             json.dumps(
@@ -1273,5 +1204,9 @@ def register_pair(
         overlap_mask_path=overlap_mask_path,
 
         metadata_path=metadata_path,
+
+        visualization_paths=visualization_paths,
+
+        landmark_residuals_path=landmark_residuals_path,
 
     )

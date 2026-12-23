@@ -2,153 +2,123 @@
 
 **AFM–SEM 3D Reconstruction**
 
-AS3R is a Python package for registering atomic force microscopy (AFM)
-height maps with scanning electron microscopy (SEM) images of the same
-specimen region. It reconstructs a triangular surface mesh from AFM
-height data and can map SEM grayscale intensities onto the mesh as
-vertex colors.
+AS3R is a Python package for AFM–SEM image registration,
+3D surface reconstruction, SEM-guided height map upsampling,
+and texture mapping.
 
 ## Installation
 
 AS3R requires Python 3.10 or newer.
 
-Install the published release from [PyPI](https://pypi.org/project/as3r/).
+Install from [PyPI](https://pypi.org/project/as3r/):
 
 ```bash
-python -m pip install as3r
+pip install as3r
 ```
 
-Install from GitHub to use the development version on `main`, which
-includes a choice of reconstruction methods.
+Install the latest development version from GitHub:
 
 ```bash
 git clone https://github.com/SPMM-Lab/AS3R.git
 cd AS3R
-python -m pip install -e .
+pip install -e .
 ```
 
-## Quick start
+To enable VisMatch registration:
 
-Prepare an AFM XYZ text file and a SEM grayscale image stored as a
-comma-separated numeric matrix. Use data from the same physical region
-with features you can identify in both images.
+```bash
+pip install -e ".[vismatch]"
+```
 
-### 1. Register AFM to SEM
+## Quick Start
+
+Prepare an AFM XYZ text file and an SEM grayscale CSV file
+containing overlapping specimen regions.
+
+### 1. Registration
 
 ```bash
 as3r register
 ```
 
-Follow the prompts to enter the AFM and SEM file paths and select the half
-of the AFM data that contains the forward scan. Open the generated
-`landmark_selector.html` in a browser.
+Select a registration method:
 
-Select a feature in the AFM image, then select the same feature in the
-SEM image. Repeat until you have at least four pairs of corresponding
-points distributed across the overlap region. Download `landmarks.json`
-and enter its path at the terminal prompt.
+- Manual landmark-based affine registration
+- Automatic registration using VisMatch
 
-AS3R uses RANSAC to estimate a 2 × 3 affine transform from AFM pixel
-coordinates to SEM pixel coordinates. The registration command saves
-the transform as `transform.npy`.
+Select the AFM region (`first`, `last`, or `all`) and follow
+the interactive prompts to generate `transform.npy`.
 
-### 2. Choose a reconstruction method and export the mesh
+### 2. Reconstruction
 
 ```bash
 as3r pipeline
 ```
 
-Enter the same AFM and SEM files, the saved `transform.npy`, and the same
-AFM forward-scan setting used for registration.
+Provide the AFM and SEM files, the same AFM region,
+and the generated `transform.npy`.
 
-The development version on `main` prompts you to choose a reconstruction
-method. The PyPI `0.1.0` release uses the original AFM height grid.
+Two reconstruction methods are supported:
 
-| CLI option | Python API value on `main` | Reconstruction method |
-| --- | --- | --- |
-| `1` (default) | `original` | Builds a triangular mesh directly from the measured AFM height grid. |
-| `2` | `joint_bilateral_upsampling` | Uses the registered SEM image to guide estimation of AFM heights on a denser grid, then builds the mesh from that grid. |
+- **Original:** Reconstruct the surface from the original AFM height map.
+- **Joint bilateral upsampling:** Use SEM images to guide AFM height map upsampling.
 
-The development version also prompts you to enable or disable SEM texture
-mapping. When texture mapping is enabled, open
-`afm_sem_textured_surface.ply` in a PLY viewer that supports vertex colors.
+SEM texture mapping can be enabled or disabled independently.
 
 ## Python API
 
-After generating `landmarks.json`, use `register_pair()` to estimate the
-AFM-to-SEM transform and `reconstruct_pair()` to choose a reconstruction
-method and export the surface.
-
-On `main`, set `reconstruction_method` to `"original"` to build the mesh
-directly from the measured AFM height grid, or to
-`"joint_bilateral_upsampling"` to estimate heights on a denser grid using
-the registered SEM image as guidance. If you installed PyPI `0.1.0`,
-omit `reconstruction_method` and `scale_factor` to use the original AFM
-height grid.
+The following example uses the current development version.
 
 ```python
 from as3r import register_pair, reconstruct_pair
+from as3r.io.afm import load_afm_xyz
+from as3r.io.sem import load_sem_csv
 
-afm_path = "data/afm.txt"
-sem_path = "data/sem.csv"
-scan_half = "first"  # Use "last" if the forward scan is in the second half.
+afm = load_afm_xyz("data/afm.txt")
+sem = load_sem_csv("data/sem.csv")
 
 registration = register_pair(
-    afm_path=afm_path,
-    sem_path=sem_path,
-    landmarks="data/landmarks.json",
-    forward_scan_half=scan_half,
+    afm=afm,
+    sem=sem,
+    registration_method="vismatch",
+    matcher_name="minima-loftr",
+    device="cuda",
     output_dir="outputs/registration",
 )
 
 result = reconstruct_pair(
-    afm_path=afm_path,
-    sem_path=sem_path,
+    afm=afm,
+    sem=sem,
     transform=registration.transform,
-    forward_scan_half=scan_half,
-    output_dir="outputs/reconstruction",
     reconstruction_method="joint_bilateral_upsampling",
     scale_factor=2,
+    output_dir="outputs/reconstruction",
 )
 
 print(result.textured_mesh_path)
 ```
 
-Joint bilateral upsampling also writes `reconstructed_height_map.npz`.
-Its path is available as `result.reconstructed_height_map_path`.
+For manual registration, set `registration_method="manual_affine"`
+and provide `landmarks="data/landmarks.json"`.
 
-If you already have an AFM-to-SEM affine transform, pass its `.npy` file
-as `transform` and start with `reconstruct_pair()`.
+For original AFM reconstruction, set `reconstruction_method="original"`.
 
-## Output files
+## Output Files
 
-| File | Contents |
+| File | Description |
 | --- | --- |
-| `transform.npy` | The 2 × 3 affine transform from AFM to SEM pixel coordinates. |
-| `afm_surface.ply` | The triangular surface mesh built with the selected reconstruction method. |
-| `afm_sem_textured_surface.ply` | The mesh with SEM grayscale values stored as vertex colors, generated when texture mapping is enabled. |
-| `afm_surface.png`, `afm_sem_textured_surface.png` | Surface previews generated when visualization export is enabled. |
-| `registration_metadata.json`, `pipeline_metadata.json` | Registration and reconstruction settings and results. |
-| `reconstructed_height_map.npz` | The estimated height grid, coordinates, and valid-pixel mask saved by joint bilateral upsampling. |
-
-## Interpreting the reconstruction
-
-In the original reconstruction, measured AFM heights define the mesh
-geometry. SEM texture mapping changes the appearance of the mesh while
-preserving its heights.
-
-Joint bilateral upsampling uses existing AFM measurements to estimate
-heights on a denser grid. The physical measurement resolution is set by
-the original AFM acquisition. SEM intensity edges can arise from factors
-other than surface height, so compare features in the upsampled mesh with
-the original AFM data and check the registration before interpreting
-them as topography.
+| `transform.npy` | AFM-to-SEM affine transformation |
+| `registered_afm.npy` | Registered AFM height map |
+| `overlap_mask.npy` | Valid overlap region |
+| `afm_surface.ply` | Reconstructed AFM surface |
+| `afm_sem_textured_surface.ply` | SEM-textured AFM surface |
+| `reconstructed_height_map.npz` | Upsampled AFM height map |
+| `registration_metadata.json` | Registration parameters and results |
+| `pipeline_metadata.json` | Reconstruction parameters and results |
 
 ## Documentation
 
-The online documentation covers landmark-based affine registration,
-AFM mesh generation, and SEM texture mapping, with algorithm references
-and limitations. [AS3R documentation](https://spmm-lab.github.io/AS3R/)
+[AS3R Documentation](https://spmm-lab.github.io/AS3R/)
 
 ## License
 

@@ -101,9 +101,7 @@ dependencies = [
 # ==================================
 
 [project.scripts]
-
-as3r = "as3r.__main__:main"
-
+as3r = "as3r.cli:main"
 
 # ==================================
 # Optional Dependencies

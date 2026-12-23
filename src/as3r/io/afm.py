@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 import numpy as np
 
@@ -28,34 +27,22 @@ class AFMData:
     valid_mask: np.ndarray
     source_path: Path
     height_unit: str | None = None
-    scan_direction: str = "trace"
 
 
 def load_afm_xyz(
     path: str | Path,
-    *,
-    forward_scan_only: bool = True,
-    forward_scan_half: Literal["first", "last"] = "first",
 ) -> AFMData:
     """
-    Load AFM data from a three-column XYZ text file.
+    Load complete AFM data from a three-column XYZ text file.
 
     The expected columns are:
         X coordinate, Y coordinate, Z height.
 
-    For the current dataset, the Y direction contains two
-    consecutive scan regions:
-
-        First half: Forward scan (Trace).
-        Second half: Backward scan (Retrace).
-
     Args:
         path: Path to the AFM TXT file.
-        forward_scan_only: Whether to retain only forward scan.
-        forward_scan_half: Which half contains forward scan.
 
     Returns:
-        AFMData containing the reconstructed height map.
+        AFMData containing the complete height map.
     """
 
     path = Path(path)
@@ -151,39 +138,7 @@ def load_afm_xyz(
 
     valid_mask = observed & np.isfinite(height_map)
 
-    # 8. Extract forward scan
-    scan_direction = "combined"
-
-    if forward_scan_only:
-
-        if len(y_coordinates) % 2 != 0:
-            raise ValueError(
-                "Y dimension must be even to split "
-                "forward and backward scans."
-            )
-
-        split_index = len(y_coordinates) // 2
-
-        if forward_scan_half == "first":
-
-            height_map = height_map[:split_index, :]
-            y_coordinates = y_coordinates[:split_index]
-            valid_mask = valid_mask[:split_index, :]
-
-        elif forward_scan_half == "last":
-
-            height_map = height_map[split_index:, :]
-            y_coordinates = y_coordinates[split_index:]
-
-            valid_mask = valid_mask[split_index:, :]
-
-        else:
-            raise ValueError(
-                "forward_scan_half must be 'first' or 'last'."
-            )
-
-        scan_direction = "trace"
-
+    # 8. Return complete AFM data
     return AFMData(
         x_coordinates=x_coordinates,
         y_coordinates=y_coordinates,
@@ -191,7 +146,6 @@ def load_afm_xyz(
         valid_mask=valid_mask,
         source_path=path.resolve(),
         height_unit=None,
-        scan_direction=scan_direction,
     )
 
 

@@ -11,6 +11,7 @@ import numpy as np
 from matplotlib import colormaps
 from PIL import Image
 
+from as3r.geometry.transform import validate_affine_correspondences
 
 @dataclass(frozen=True)
 class LandmarkSet:
@@ -165,28 +166,14 @@ def load_landmarks(
             )
 
     # 2. Validate corresponding points.
-    moving_points = _validate_points(
-        data.get("moving_points"),
-        stored_moving_shape,
-        "moving_points",
+
+    moving_points, reference_points = validate_affine_correspondences(
+        moving_points=data.get("moving_points"),
+        reference_points=data.get("reference_points"),
+        moving_shape=stored_moving_shape,
+        reference_shape=stored_reference_shape,
+        min_points=3,
     )
-
-    reference_points = _validate_points(
-        data.get("reference_points"),
-        stored_reference_shape,
-        "reference_points",
-    )
-
-    if len(moving_points) != len(reference_points):
-        raise ValueError(
-            "Moving and reference points must have "
-            "the same number of elements."
-        )
-
-    if len(moving_points) < 3:
-        raise ValueError(
-            "At least three corresponding points are required."
-        )
 
     return LandmarkSet(
         moving_points=moving_points,
@@ -318,59 +305,6 @@ def _validate_shape(
         )
 
     return height, width
-
-
-def _validate_points(
-    points: list[list[float]] | None,
-    image_shape: tuple[int, int],
-    name: str,
-) -> np.ndarray:
-
-    try:
-        points = np.asarray(
-            points,
-            dtype=np.float64,
-        )
-    except (TypeError, ValueError) as exc:
-        raise ValueError(
-            f"{name} must be a numeric array."
-        ) from exc
-
-    if points.ndim != 2 or points.shape[1] != 2:
-        raise ValueError(
-            f"{name} must have shape (N, 2)."
-        )
-
-    if len(points) < 3:
-        raise ValueError(
-            f"{name} must contain at least three points."
-        )
-
-    if not np.isfinite(points).all():
-        raise ValueError(
-            f"{name} contains invalid coordinates."
-        )
-
-    height, width = image_shape
-
-    if (
-        np.any(points[:, 0] < 0)
-        or np.any(points[:, 0] > width - 1)
-        or np.any(points[:, 1] < 0)
-        or np.any(points[:, 1] > height - 1)
-    ):
-        raise ValueError(
-            f"{name} contains points outside the image."
-        )
-
-    centered = points - points.mean(axis=0)
-
-    if np.linalg.matrix_rank(centered) < 2:
-        raise ValueError(
-            f"{name} must contain non-collinear points."
-        )
-
-    return np.ascontiguousarray(points)
 
 
 def _build_html(
