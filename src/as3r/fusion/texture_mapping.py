@@ -6,7 +6,7 @@ import numpy as np
 
 from as3r.io.sem import SEMData
 
-from as3r.reconstruction.height_map import SurfaceMesh
+from as3r.geometry.mesh import SurfaceMesh
 
 from as3r.geometry.sampling import bilinear_sample
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import replace
 
 import numpy as np
 from as3r.geometry.sampling import bilinear_sample
@@ -9,20 +9,71 @@ from as3r.geometry.transform import (
     apply_affine_transform,
 )
 
+from .base import (
+    BaseReconstruction,
+    ReconstructionResult,
+)
+
 from as3r.io.afm import AFMData
 from as3r.io.sem import SEMData
 
 
-@dataclass(frozen=True)
-class JointBilateralUpsamplingResult:
+class JointBilateralUpsampling(BaseReconstruction):
     """
-    Container for joint bilateral upsampling results.
+    Reconstruct a high-resolution AFM height map
+    using SEM-guided joint bilateral upsampling.
     """
 
-    height_map: np.ndarray
-    x_coordinates: np.ndarray
-    y_coordinates: np.ndarray
-    valid_mask: np.ndarray
+    name = "joint_bilateral_upsampling"
+
+    def __init__(
+        self,
+        scale_factor: int = 2,
+        radius: int = 2,
+        sigma_spatial: float = 1.0,
+        sigma_range: float = 0.1,
+    ) -> None:
+
+        self.scale_factor = scale_factor
+        self.radius = radius
+        self.sigma_spatial = sigma_spatial
+        self.sigma_range = sigma_range
+
+    def _reconstruct(
+        self,
+        afm: AFMData,
+        sem: SEMData,
+        afm_to_sem_transform: np.ndarray,
+    ) -> ReconstructionResult:
+
+        reconstructed_afm = joint_bilateral_upsampling(
+            afm=afm,
+            sem=sem,
+            afm_to_sem_transform=afm_to_sem_transform,
+            scale_factor=self.scale_factor,
+            radius=self.radius,
+            sigma_spatial=self.sigma_spatial,
+            sigma_range=self.sigma_range,
+        )
+
+        transform = afm_to_sem_transform.copy()
+
+        transform[:, :2] /= self.scale_factor
+
+        return ReconstructionResult(
+            afm=reconstructed_afm,
+            afm_to_sem_transform=transform,
+            method=self.name,
+            metadata={
+                "guidance_source": "SEM",
+                "parameters": {
+                    "scale_factor": self.scale_factor,
+                    "radius": self.radius,
+                    "sigma_spatial": self.sigma_spatial,
+                    "sigma_range": self.sigma_range,
+                },
+            },
+        )
 
 
 def joint_bilateral_upsampling(
@@ -34,7 +85,7 @@ def joint_bilateral_upsampling(
     radius: int = 2,
     sigma_spatial: float = 1.0,
     sigma_range: float = 0.1,
-) -> JointBilateralUpsamplingResult:
+) -> AFMData:
     """
     Reconstruct a high-resolution AFM height map
     using SEM-guided joint bilateral upsampling.
@@ -284,7 +335,8 @@ def joint_bilateral_upsampling(
     # 8. Return reconstruction result
     # ==========================================
 
-    return JointBilateralUpsamplingResult(
+    return replace(
+        afm,
         height_map=reconstructed,
         x_coordinates=x_coordinates,
         y_coordinates=y_coordinates,

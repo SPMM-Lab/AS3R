@@ -24,6 +24,16 @@ from as3r.registration.landmarks import (
     create_landmark_selector,
 )
 
+from as3r.reconstruction.original import (
+    OriginalReconstruction,
+)
+from as3r.reconstruction.joint_bilateral_upsampling import (
+    JointBilateralUpsampling,
+)
+from as3r.reconstruction.upsample_anything import (
+    UpsampleAnything,
+)
+
 
 # ==========================================
 # Common User Input
@@ -439,35 +449,44 @@ def run_reconstruct_command() -> None:
 
     reconstruction_method = input_reconstruction_method()
 
-    reconstruction_kwargs = {}
+    if reconstruction_method == "original":
 
-    if reconstruction_method != "original":
+        reconstruction = OriginalReconstruction()
 
-        reconstruction_kwargs["scale_factor"] = input_integer(
+    else:
+
+        scale_factor = input_integer(
             "Scale factor",
             default=2,
             minimum=2,
         )
 
-    if reconstruction_method == "joint_bilateral_upsampling":
+        if reconstruction_method == "joint_bilateral_upsampling":
 
-        print("\n========== JBU Parameters ==========")
+            print("\n========== JBU Parameters ==========")
 
-        reconstruction_kwargs.update({
-            "radius": input_integer(
-                "Neighborhood radius",
-                default=2,
-                minimum=1,
-            ),
-            "sigma_spatial": input_positive_float(
-                "Spatial sigma",
-                default=1.0,
-            ),
-            "sigma_range": input_positive_float(
-                "Range sigma",
-                default=0.1,
-            ),
-        })
+            reconstruction = JointBilateralUpsampling(
+                scale_factor=scale_factor,
+                radius=input_integer(
+                    "Neighborhood radius",
+                    default=2,
+                    minimum=1,
+                ),
+                sigma_spatial=input_positive_float(
+                    "Spatial sigma",
+                    default=1.0,
+                ),
+                sigma_range=input_positive_float(
+                    "Range sigma",
+                    default=0.1,
+                ),
+            )
+
+        else:
+
+            reconstruction = UpsampleAnything(
+                scale_factor=scale_factor,
+            )
 
     enable_texture_mapping = input_texture_mapping()
 
@@ -484,9 +503,8 @@ def run_reconstruct_command() -> None:
         sem=sem,
         transform=transform_path,
         output_dir=run_dir,
-        reconstruction_method=reconstruction_method,
+        reconstruction=reconstruction,
         enable_texture_mapping=enable_texture_mapping,
-        **reconstruction_kwargs,
     )
 
     print("\nReconstruction completed.")
@@ -495,14 +513,12 @@ def run_reconstruct_command() -> None:
     print("AFM faces:", result.afm_face_count)
 
     if result.texture_coverage is not None:
-
         print(
             "Texture coverage:",
             f"{result.texture_coverage:.4%}",
         )
 
     print_output_files(result.output_dir)
-
 
 # ==========================================
 # Argument Parser

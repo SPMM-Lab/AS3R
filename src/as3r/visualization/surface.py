@@ -11,7 +11,7 @@ from matplotlib.figure import Figure
 
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 
-from as3r.reconstruction.height_map import SurfaceMesh
+from as3r.geometry.mesh import height_map_to_mesh
 
 from as3r.fusion.texture_mapping import TexturedSurfaceMesh
 

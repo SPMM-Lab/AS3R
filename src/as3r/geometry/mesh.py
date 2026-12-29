@@ -10,12 +10,14 @@ from as3r.io.afm import AFMData
 @dataclass(frozen=True)
 class SurfaceMesh:
     """
-    Container for a 3D surface meshs.
+    Container for a 3D triangular surface mesh.
 
     Attributes:
         vertices: 3D vertex coordinates, shape (N, 3).
         faces: Triangle indices, shape (M, 3).
-        source_shape: Original AFM height-map shape.
+        source_shape: Source height-map shape (H, W).
+        pixel_coordinates: Source pixel coordinates (x, y),
+            shape (N, 2).
     """
 
     vertices: np.ndarray
@@ -39,7 +41,7 @@ def height_map_to_mesh(
     Cells containing invalid pixels are excluded.
 
     Args:
-        afm: AFMData containing the original height map.
+        afm: AFMData containing the source height map.
 
     Returns:
         SurfaceMesh containing vertices and triangular faces.

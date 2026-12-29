@@ -18,7 +18,7 @@ except PackageNotFoundError:
 
 from as3r.api import (
     PairRegistrationResult,
-    ReconstructionResult,
+    PairReconstructionResult,
     register_pair,
     reconstruct_pair,
 )
@@ -31,7 +31,7 @@ from as3r.api import (
 __all__ = [
     "__version__",
     "PairRegistrationResult",
-    "ReconstructionResult",
+    "PairReconstructionResult",
     "register_pair",
     "reconstruct_pair",
 ]

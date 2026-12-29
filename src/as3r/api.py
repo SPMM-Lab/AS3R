@@ -8,8 +8,7 @@ AFM-SEM 3D surface reconstruction.
 from __future__ import annotations
 
 import json
-
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -25,7 +24,7 @@ from as3r.geometry.transform import (
 )
 
 
-from as3r.reconstruction.height_map import height_map_to_mesh
+from as3r.geometry.mesh import height_map_to_mesh
 
 from as3r.reconstruction.joint_bilateral_upsampling import (
     joint_bilateral_upsampling,
@@ -34,6 +33,9 @@ from as3r.reconstruction.joint_bilateral_upsampling import (
 from as3r.reconstruction.upsample_anything import (
     upsample_anything,
 )
+
+from as3r.reconstruction.base import BaseReconstruction
+from as3r.reconstruction.original import OriginalReconstruction
 
 from as3r.registration.manual_affine import (
     ManualAffineRegistration,
@@ -66,7 +68,7 @@ from as3r.io.ply import save_mesh_ply
 # ==========================================
 
 @dataclass(frozen=True)
-class ReconstructionResult:
+class PairReconstructionResult:
     """
     Results returned by reconstruct_pair().
     """
@@ -260,29 +262,29 @@ def reconstruct_pair(
     transform: str | Path | np.ndarray,
     output_dir: str | Path,
     *,
+    reconstruction: BaseReconstruction | None = None,
     enable_texture_mapping: bool = True,
     save_visualizations: bool = True,
     overwrite: bool = False,
-    reconstruction_method: Literal[
-        "original",
-        "joint_bilateral_upsampling",
-        "upsample_anything",
-    ] = "original",
-    scale_factor: int = 2,
-    radius: int = 2,
-    sigma_spatial: float = 1.0,
-    sigma_range: float = 0.1,
-) -> ReconstructionResult:
+) -> PairReconstructionResult:
     """
     Reconstruct an AFM 3D surface and map SEM texture onto it.
 
     Parameters
     ----------
-    afm_path:
-        Path to the original AFM TXT file.
+    afm:
+        Input AFM data.
 
-    sem_path:
-        Path to the SEM CSV file.
+    sem:
+        Input SEM data.
+
+    reconstruction:
+        Reconstruction algorithm instance.
+        None uses OriginalReconstruction.
+
+    enable_texture_mapping:
+        Whether to map SEM texture onto the reconstructed
+        AFM surface.
 
     transform:
         Path to an affine transformation .npy file,
@@ -292,9 +294,6 @@ def reconstruct_pair(
 
     output_dir:
         Directory for saving reconstruction results.
-
-    afm_region:
-        Select the AFM region.
         
     save_visualizations:
         Whether to save PNG visualizations.
@@ -304,7 +303,7 @@ def reconstruct_pair(
 
     Returns
     -------
-    ReconstructionResult:
+    PairReconstructionResult:
         Paths and summary information of the reconstruction.
     """
 
@@ -317,12 +316,15 @@ def reconstruct_pair(
         transform
     )
 
-    if reconstruction_method not in (
-        "original",
-        "joint_bilateral_upsampling",
-        "upsample_anything",
-    ):
-        raise ValueError("Unknown reconstruction method.")
+    if reconstruction is None:
+        reconstruction = OriginalReconstruction()
+
+    if not isinstance(reconstruction, BaseReconstruction):
+        raise TypeError(
+        "reconstruction must be a BaseReconstruction instance."
+    )
+
+    reconstruction_method = reconstruction.name
 
 
     # ==========================================
@@ -360,52 +362,27 @@ def reconstruct_pair(
 
 
     # ==========================================
-    # 5. AFM Height Map Reconstruction
+    # 3. AFM Height Map Reconstruction
     # ==========================================
 
-    reconstructed_afm = afm
+    reconstruction_result = reconstruction.reconstruct(
+        afm=afm,
+        sem=sem,
+        afm_to_sem_transform=transform_matrix,
+    )
 
-    # Keep the original registration transform unchanged.
-    texture_transform = transform_matrix.copy()
+    reconstructed_afm = reconstruction_result.afm
+
+    texture_transform = (
+        reconstruction_result.afm_to_sem_transform
+    )
 
     reconstructed_height_map_path = None
 
-    if reconstruction_method == "joint_bilateral_upsampling":
-
-        result = joint_bilateral_upsampling(
-            afm=afm,
-            sem=sem,
-            afm_to_sem_transform=transform_matrix,
-            scale_factor=scale_factor,
-            radius=radius,
-            sigma_spatial=sigma_spatial,
-            sigma_range=sigma_range,
-        )
-
-    elif reconstruction_method == "upsample_anything":
-
-        result = upsample_anything(
-            afm=afm,
-            sem=sem,
-            afm_to_sem_transform=transform_matrix,
-            scale_factor=scale_factor,
-        )
-
     if reconstruction_method != "original":
-    
-        reconstructed_afm = replace(
-            afm,
-            height_map=result.height_map,
-            x_coordinates=result.x_coordinates,
-            y_coordinates=result.y_coordinates,
-            valid_mask=result.valid_mask,
-            )
-    
         reconstructed_height_map_path = (
             output_dir / "reconstructed_height_map.npz"
-            )
-    
-        texture_transform[:, :2] /= scale_factor    
+    )   
 
         
     # ==========================================
@@ -563,7 +540,7 @@ def reconstruct_pair(
         reconstructed_afm.height_map[reconstructed_valid]
     )
 
-    if reconstruction_method == "joint_bilateral_upsampling":
+    if reconstruction_result.metadata.get("guidance_source") == "SEM":
 
         pipeline = "SEM-guided AFM Height Map Reconstruction"
 
@@ -654,7 +631,9 @@ def reconstruct_pair(
         },
 
         "reconstruction": {
-            "method": reconstruction_method,
+            **reconstruction_result.metadata,
+
+            "method": reconstruction_result.method,
 
             "geometry_source": "AFM",
 
@@ -664,6 +643,8 @@ def reconstruct_pair(
                 reconstructed_afm.height_map.shape
             ),
 
+            "transform_matrix": texture_transform.tolist(), 
+            
             "height_unit": afm.height_unit,
             "height_min": (
                 float(reconstructed_heights.min())
@@ -701,22 +682,6 @@ def reconstruct_pair(
 
     }
 
-    if reconstruction_method != "original":
-
-        metadata["reconstruction"]["guidance_source"] = "SEM"
-
-        metadata["reconstruction"]["parameters"] = {
-            "scale_factor": scale_factor,
-    }
-
-    if reconstruction_method == "joint_bilateral_upsampling":
-
-        metadata["reconstruction"]["parameters"].update({
-            "radius": radius,
-            "sigma_spatial": sigma_spatial,
-            "sigma_range": sigma_range,
-    })
-
     if enable_texture_mapping:
 
         metadata["fusion"].update({
@@ -734,7 +699,7 @@ def reconstruct_pair(
 
     metadata_path.write_text(
         json.dumps(
-            metadata,
+            _to_jsonable(metadata),
             indent=4,
             ensure_ascii=False,
         ),
@@ -745,7 +710,7 @@ def reconstruct_pair(
     # 11. Return Results
     # ==========================================
 
-    return ReconstructionResult(
+    return PairReconstructionResult(
 
         output_dir=output_dir,
 
@@ -774,6 +739,7 @@ def reconstruct_pair(
         texture_coverage=texture_coverage,
 
     )
+
 
 
 def register_pair(

@@ -13,7 +13,54 @@ from as3r.geometry.transform import (
 from as3r.io.afm import AFMData
 from as3r.io.sem import SEMData
 
+from .base import (
+    BaseReconstruction,
+    ReconstructionResult,
+)
 
+class UpsampleAnything(BaseReconstruction):
+    """
+    Reconstruct a high-resolution AFM height map
+    using SEM-guided Upsample Anything.
+    """
+
+    name = "upsample_anything"
+
+    def __init__(
+        self,
+        scale_factor: int = 2,
+    ) -> None:
+        self.scale_factor = scale_factor
+
+    def _reconstruct(
+        self,
+        afm: AFMData,
+        sem: SEMData,
+        afm_to_sem_transform: np.ndarray,
+    ) -> ReconstructionResult:
+
+        reconstructed_afm = upsample_anything(
+            afm=afm,
+            sem=sem,
+            afm_to_sem_transform=afm_to_sem_transform,
+            scale_factor=self.scale_factor,
+        )
+
+        transform = afm_to_sem_transform.copy()
+        transform[:, :2] /= self.scale_factor
+
+        return ReconstructionResult(
+            afm=reconstructed_afm,
+            afm_to_sem_transform=transform,
+            method=self.name,
+            metadata={
+                "guidance_source": "SEM",
+                "parameters": {
+                    "scale_factor": self.scale_factor,
+                },
+            },
+        )
+    
 def upsample_anything(
     afm: AFMData,
     sem: SEMData,
