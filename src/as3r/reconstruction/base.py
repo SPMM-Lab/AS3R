@@ -20,7 +20,7 @@ class ReconstructionResult:
     """
 
     afm: AFMData
-    afm_to_sem_transform: np.ndarray
+    afm_to_sem_transform: np.ndarray | None
     method: str
     metadata: dict[str, Any] = field(
         default_factory=dict
@@ -36,12 +36,13 @@ class BaseReconstruction(ABC):
     """
 
     name = "base"
+    requires_sem = True
 
     def reconstruct(
         self,
         afm: AFMData,
-        sem: SEMData,
-        afm_to_sem_transform: np.ndarray,
+        sem: SEMData | None = None,
+        afm_to_sem_transform: np.ndarray | None = None,
     ) -> ReconstructionResult:
         """
         Reconstruct an AFM height map.
@@ -49,17 +50,32 @@ class BaseReconstruction(ABC):
 
         self._validate_afm(afm)
 
-        if sem.image.ndim != 2 or sem.image.size == 0:
+        if self.requires_sem and sem is None:
             raise ValueError(
-                "SEM image must be a non-empty 2D array."
+                f"{self.name} requires SEM data."
             )
 
-        if sem.valid_mask.shape != sem.image.shape:
-            raise ValueError("Invalid SEM mask shape.")
+        if (sem is None) != (afm_to_sem_transform is None):
+            raise ValueError(
+                "SEM data and AFM-to-SEM transform "
+                "must be provided together."
+            )
 
-        transform = validate_affine_transform(
-            afm_to_sem_transform
-        )
+        transform = None
+
+        if sem is not None:
+
+            if sem.image.ndim != 2 or sem.image.size == 0:
+                raise ValueError(
+                    "SEM image must be a non-empty 2D array."
+                )
+
+            if sem.valid_mask.shape != sem.image.shape:
+                raise ValueError("Invalid SEM mask shape.")
+
+            transform = validate_affine_transform(
+                afm_to_sem_transform
+            )
 
         result = self._reconstruct(
             afm=afm,
@@ -67,20 +83,29 @@ class BaseReconstruction(ABC):
             afm_to_sem_transform=transform,
         )
 
-        if not isinstance(
-            result,
-            ReconstructionResult,
-        ):
+        if not isinstance(result, ReconstructionResult):
             raise TypeError(
-                "_reconstruct must return a "
-                "HeightReconstructionResult."
-            )
+                "_reconstruct must return a ReconstructionResult."
+            ) 
 
         self._validate_afm(result.afm)
 
-        validate_affine_transform(
-            result.afm_to_sem_transform
-        )
+        if transform is not None:
+
+            if result.afm_to_sem_transform is None:
+                raise ValueError(
+                    "Reconstruction result must provide "
+                    "an AFM-to-SEM transform."
+                )
+
+            validate_affine_transform(
+                result.afm_to_sem_transform
+            )
+
+        elif result.afm_to_sem_transform is not None:
+            raise ValueError(
+                "Unexpected AFM-to-SEM transform."
+            )
 
         return result
 
@@ -88,8 +113,8 @@ class BaseReconstruction(ABC):
     def _reconstruct(
         self,
         afm: AFMData,
-        sem: SEMData,
-        afm_to_sem_transform: np.ndarray,
+        sem: SEMData | None,
+        afm_to_sem_transform: np.ndarray | None,
     ) -> ReconstructionResult:
         """
         Implement the actual reconstruction algorithm.

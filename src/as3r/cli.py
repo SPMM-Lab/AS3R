@@ -27,6 +27,9 @@ from as3r.registration.landmarks import (
 from as3r.reconstruction.original import (
     OriginalReconstruction,
 )
+from as3r.reconstruction.bilinear_upsampling import (
+    BilinearUpsampling,
+)
 from as3r.reconstruction.joint_bilateral_upsampling import (
     JointBilateralUpsampling,
 )
@@ -150,26 +153,38 @@ def input_positive_float(
 # Common CLI Utilities
 # ==========================================
 
-def load_input_data() -> tuple[AFMData, SEMData]:
+def load_input_data(
+    requires_sem: bool = True,
+) -> tuple[AFMData, SEMData | None]:
 
     print("\n========== Data Loading ==========")
 
     afm_path = input_file_path("AFM TXT")
-    sem_path = input_file_path("SEM CSV")
+
+    sem_path = None
+
+    if requires_sem:
+        sem_path = input_file_path("SEM CSV")
 
     afm_region = input_afm_region()
 
     afm = load_afm_xyz(afm_path)
-    sem = load_sem_csv(sem_path)
 
     afm = select_afm_region(
         afm,
         region=afm_region,
     )
 
+    sem = None
+
+    if sem_path is not None:
+        sem = load_sem_csv(sem_path)
+
     print("\nAFM region:", afm_region)
     print("AFM shape:", afm.height_map.shape)
-    print("SEM shape:", sem.image.shape)
+
+    if sem is not None:
+        print("SEM shape:", sem.image.shape)
 
     return afm, sem
 
@@ -317,8 +332,14 @@ def run_register_command() -> None:
     )
 
     landmarks = None
-    registration_kwargs = {}
+    ransac_reproj_threshold = input_positive_float(
+        "RANSAC reprojection threshold (pixels)",
+        default=3.0,
+    )
 
+    registration_kwargs = {
+        "ransac_reproj_threshold": ransac_reproj_threshold,
+    }
     if registration_method == "manual_affine":
 
         landmarks = prepare_landmarks(
@@ -333,11 +354,11 @@ def run_register_command() -> None:
             input_vismatch_options()
         )
 
-        registration_kwargs = {
+        registration_kwargs.update({
             "matcher_name": matcher_name,
             "device": device,
             "max_image_size": max_image_size,
-        }
+        })
 
     print("\n========== Image Registration ==========")
 
@@ -389,6 +410,7 @@ def run_register_command() -> None:
 
 def input_reconstruction_method() -> Literal[
     "original",
+    "bilinear_upsampling",
     "joint_bilateral_upsampling",
     "upsample_anything",
 ]:
@@ -396,25 +418,29 @@ def input_reconstruction_method() -> Literal[
     print("\n========== Reconstruction Method ==========")
 
     print("1. Original AFM reconstruction")
-    print("2. Joint bilateral upsampling")
-    print("3. Upsample Anything")
+    print("2. Bilinear upsampling")
+    print("3. Joint bilateral upsampling")
+    print("4. Upsample Anything")
 
     while True:
 
         value = input(
-            "Select reconstruction method [1/2/3, default=1]: "
+            "Select reconstruction method [1/2/3/4, default=1]: "
         ).strip() or "1"
 
         if value == "1":
             return "original"
 
         if value == "2":
-            return "joint_bilateral_upsampling"
+            return "bilinear_upsampling"
 
         if value == "3":
+            return "joint_bilateral_upsampling"
+
+        if value == "4":
             return "upsample_anything"
 
-        print("Please enter 1, 2 or 3.")
+        print("Please enter 1, 2, 3 or 4.")
 
 def input_texture_mapping() -> bool:
 
@@ -441,12 +467,6 @@ def run_reconstruct_command() -> None:
 
     print("\nAS3R - AFM and SEM 3D Reconstruction")
 
-    afm, sem = load_input_data()
-
-    transform_path = input_file_path(
-        "Registration transform.npy"
-    )
-
     reconstruction_method = input_reconstruction_method()
 
     if reconstruction_method == "original":
@@ -461,7 +481,13 @@ def run_reconstruct_command() -> None:
             minimum=2,
         )
 
-        if reconstruction_method == "joint_bilateral_upsampling":
+        if reconstruction_method == "bilinear_upsampling":
+
+            reconstruction = BilinearUpsampling(
+                scale_factor=scale_factor,
+            )
+
+        elif reconstruction_method == "joint_bilateral_upsampling":
 
             print("\n========== JBU Parameters ==========")
 
@@ -490,6 +516,23 @@ def run_reconstruct_command() -> None:
 
     enable_texture_mapping = input_texture_mapping()
 
+    requires_sem = (
+        reconstruction.requires_sem
+        or enable_texture_mapping
+    )
+
+    afm, sem = load_input_data(
+        requires_sem=requires_sem,
+    )
+
+    transform_path = None
+
+    if requires_sem:
+
+        transform_path = input_file_path(
+            "Registration transform.npy"
+        )
+
     config = get_config()
 
     run_dir = create_run_directory(
@@ -513,12 +556,14 @@ def run_reconstruct_command() -> None:
     print("AFM faces:", result.afm_face_count)
 
     if result.texture_coverage is not None:
+
         print(
             "Texture coverage:",
             f"{result.texture_coverage:.4%}",
         )
 
     print_output_files(result.output_dir)
+    
 
 # ==========================================
 # Argument Parser

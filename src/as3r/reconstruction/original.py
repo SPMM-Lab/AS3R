@@ -18,16 +18,21 @@ class OriginalReconstruction(BaseReconstruction):
     """
 
     name = "original"
+    requires_sem = False
 
     def _reconstruct(
         self,
         afm: AFMData,
-        sem: SEMData,
-        afm_to_sem_transform: np.ndarray,
+        sem: SEMData | None,
+        afm_to_sem_transform: np.ndarray | None,
     ) -> ReconstructionResult:
 
         return ReconstructionResult(
             afm=afm,
-            afm_to_sem_transform=afm_to_sem_transform.copy(),
+            afm_to_sem_transform=(
+                afm_to_sem_transform.copy()
+                if afm_to_sem_transform is not None
+                else None
+            ),
             method=self.name,
         )

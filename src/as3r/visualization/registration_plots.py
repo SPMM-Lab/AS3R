@@ -9,6 +9,7 @@ from matplotlib.figure import Figure
 from as3r.io.afm import AFMData
 from as3r.io.sem import SEMData
 
+import cv2
 
 def _save_image(
     image: np.ndarray,
@@ -208,6 +209,147 @@ def save_landmark_diagnostics(
     return path
 
 
+def save_registration_edge_overlay(
+    sem_image: np.ndarray,
+    registered_afm: np.ndarray,
+    overlap_mask: np.ndarray,
+    path: Path,
+) -> None:
+
+    valid_mask = (
+        overlap_mask
+        & np.isfinite(sem_image)
+        & np.isfinite(registered_afm)
+    )
+
+    def extract_edges(
+        image: np.ndarray,
+        sigma: float,
+    ) -> np.ndarray:
+
+        weights = cv2.GaussianBlur(
+            valid_mask.astype(np.float32),
+            (0, 0),
+            sigmaX=sigma,
+        )
+
+        smoothed = cv2.GaussianBlur(
+            np.where(valid_mask, image, 0).astype(np.float32),
+            (0, 0),
+            sigmaX=sigma,
+        )
+
+        smoothed = smoothed / np.maximum(weights, 1e-8)
+
+        gray = np.zeros(image.shape, dtype=np.uint8)
+
+        values = smoothed[valid_mask]
+
+        if values.size == 0:
+            return gray
+
+        vmin, vmax = np.percentile(values, [1, 99])
+
+        if vmax <= vmin:
+            return gray
+
+        gray[valid_mask] = (
+            np.clip(
+                (values - vmin) / (vmax - vmin),
+                0,
+                1,
+            ) * 255
+        ).astype(np.uint8)
+
+        threshold, _ = cv2.threshold(
+            gray[valid_mask].reshape(-1, 1),
+            0,
+            255,
+            cv2.THRESH_BINARY | cv2.THRESH_OTSU,
+        )
+
+        binary = (
+            (gray > threshold) & valid_mask
+        ).astype(np.uint8) * 255
+
+        kernel = np.ones((7, 7), dtype=np.uint8)
+
+        binary = cv2.morphologyEx(
+            binary,
+            cv2.MORPH_OPEN,
+            kernel,
+        )
+
+        binary = cv2.morphologyEx(
+            binary,
+            cv2.MORPH_CLOSE,
+            kernel,
+        )
+
+        return cv2.morphologyEx(
+            binary,
+            cv2.MORPH_GRADIENT,
+            np.ones((3, 3), dtype=np.uint8),
+        )
+
+    afm_edges = extract_edges(
+        registered_afm,
+        sigma=2.0,
+    ) > 0
+
+    # 排除掩膜边界产生的虚假边缘
+    inner_mask = cv2.erode(
+        valid_mask.astype(np.uint8),
+        np.ones((31, 31), dtype=np.uint8),
+    ).astype(bool)
+
+    afm_edges &= inner_mask
+
+    # 与 sem_original.png 保持相同的显示方式
+    fig = Figure(figsize=(12, 8))
+
+    ax = fig.add_subplot(111)
+
+    im = ax.imshow(
+        sem_image,
+        cmap="gray",
+        origin="upper",
+    )
+
+    # 叠加红色 AFM 高度轮廓
+    overlay = np.zeros(
+        (*sem_image.shape, 4),
+        dtype=np.float32,
+    )
+
+    overlay[afm_edges] = [1.0, 0.0, 0.0, 1.0]
+
+    ax.imshow(
+        overlay,
+        origin="upper",
+        interpolation="nearest",
+    )
+
+    fig.colorbar(
+        im,
+        ax=ax,
+        label="SEM Intensity",
+    )
+
+    ax.set_title("AFM-SEM Registration Edge Overlay")
+
+    ax.set_xlabel("X (pixels)")
+    ax.set_ylabel("Y (pixels)")
+
+    fig.tight_layout()
+
+    fig.savefig(
+        path,
+        dpi=200,
+        bbox_inches="tight",
+    )
+    
+
 def save_registration_visualizations(
     afm: AFMData,
     sem: SEMData,
@@ -280,6 +422,9 @@ def save_registration_visualizations(
         "registration_overlay": (
             output_dir / "registration_overlay.png"
         ),
+        "registration_edge_overlay": (
+            output_dir / "registration_edge_overlay.png"
+        ),
     }
 
     # 1. Original AFM height map
@@ -335,7 +480,15 @@ def save_registration_visualizations(
         dpi=dpi,
     )
 
-    # 5. Optional landmark diagnostics
+    # 5. Registration edge overlay
+    save_registration_edge_overlay(
+        sem_image=sem.image,
+        registered_afm=registered_afm,
+        overlap_mask=overlap_mask,
+        path=paths["registration_edge_overlay"],
+)
+
+    # 6. Optional landmark diagnostics
     if (
         moving_points is not None
         and reference_points is not None

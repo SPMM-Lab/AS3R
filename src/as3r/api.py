@@ -57,6 +57,10 @@ from as3r.visualization.surface import (
     save_textured_surface_png,
 )
 
+from as3r.visualization.height_map import (
+    save_height_map_png,
+)
+
 from as3r.visualization.registration_plots import (
     save_registration_visualizations,
 )
@@ -79,7 +83,7 @@ class PairReconstructionResult:
 
     textured_mesh_path: Path | None
 
-    transform_path: Path
+    transform_path: Path | None
 
     metadata_path: Path
 
@@ -98,6 +102,8 @@ class PairReconstructionResult:
     texture_coverage: float | None
 
     reconstructed_height_map_path: Path | None = None
+
+    reconstructed_height_map_visualization_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -258,10 +264,10 @@ def _load_transform(
 
 def reconstruct_pair(
     afm: AFMData,
-    sem: SEMData,
-    transform: str | Path | np.ndarray,
-    output_dir: str | Path,
+    sem: SEMData | None = None,
+    transform: str | Path | np.ndarray | None = None,
     *,
+    output_dir: str | Path,
     reconstruction: BaseReconstruction | None = None,
     enable_texture_mapping: bool = True,
     save_visualizations: bool = True,
@@ -311,11 +317,6 @@ def reconstruct_pair(
     # 1. Validate Input Paths
     # ==========================================
 
-
-    transform_matrix, transform_source = _load_transform(
-        transform
-    )
-
     if reconstruction is None:
         reconstruction = OriginalReconstruction()
 
@@ -324,26 +325,47 @@ def reconstruct_pair(
         "reconstruction must be a BaseReconstruction instance."
     )
 
-    reconstruction_method = reconstruction.name
+    if (sem is None) != (transform is None):
+        raise ValueError(
+            "SEM data and transform must be provided together."
+        )
 
+    if reconstruction.requires_sem and sem is None:
+        raise ValueError(
+            f"{reconstruction.name} requires SEM data."
+    )
 
+    if enable_texture_mapping and sem is None:
+        raise ValueError(
+            "SEM texture mapping requires SEM data and transform."
+    )
+
+    transform_matrix = None
+    transform_source = None
+
+    if transform is not None:
+
+        transform_matrix, transform_source = _load_transform(
+            transform
+        )
     # ==========================================
     # 2. Prepare Output Directory
     # ==========================================
 
     output_names = [
         "afm_surface.ply",
-        "transform.npy",
         "pipeline_metadata.json",
+        "reconstructed_height_map.npz",
     ]
+
+    if transform_matrix is not None:
+        output_names.append("transform.npy")
 
     if enable_texture_mapping:
         output_names.append("afm_sem_textured_surface.ply")
 
-    if reconstruction_method != "original":
-        output_names.append("reconstructed_height_map.npz")
-
     if save_visualizations:
+        output_names.append("reconstructed_height_map.png")
         output_names.append("afm_surface.png")
 
         if enable_texture_mapping:
@@ -377,12 +399,46 @@ def reconstruct_pair(
         reconstruction_result.afm_to_sem_transform
     )
 
-    reconstructed_height_map_path = None
+    # Save reconstructed height map data.
 
-    if reconstruction_method != "original":
-        reconstructed_height_map_path = (
-            output_dir / "reconstructed_height_map.npz"
-    )   
+    reconstructed_height_map_path = (
+        output_dir / "reconstructed_height_map.npz"
+    )
+
+    np.savez_compressed(
+        reconstructed_height_map_path,
+        height_map=reconstructed_afm.height_map,
+        x_coordinates=reconstructed_afm.x_coordinates,
+        y_coordinates=reconstructed_afm.y_coordinates,
+        valid_mask=reconstructed_afm.valid_mask,
+    )
+
+    # Save reconstructed height map visualization.
+
+    reconstructed_height_map_visualization_path = None
+
+    if save_visualizations:
+
+        reconstructed_height_map_visualization_path = (
+            output_dir / "reconstructed_height_map.png"
+        )
+
+        afm_valid = (
+            afm.valid_mask
+            & np.isfinite(afm.height_map)
+        )
+
+        afm_vmin, afm_vmax = np.percentile(
+            afm.height_map[afm_valid],
+            [1, 99],
+        )
+ 
+        save_height_map_png(
+            afm=reconstructed_afm,
+            path=reconstructed_height_map_visualization_path,
+            vmin=afm_vmin,
+            vmax=afm_vmax,
+        )
 
         
     # ==========================================
@@ -403,17 +459,6 @@ def reconstruct_pair(
         path=afm_mesh_path,
         height_unit=afm.height_unit,
     )
-
-    if reconstructed_height_map_path is not None:
-
-        np.savez_compressed(
-                    reconstructed_height_map_path,
-                    height_map=reconstructed_afm.height_map,
-                    x_coordinates=reconstructed_afm.x_coordinates,
-                    y_coordinates=reconstructed_afm.y_coordinates,
-                    valid_mask=reconstructed_afm.valid_mask,
-                )
-
 
 
     # ==========================================
@@ -506,15 +551,19 @@ def reconstruct_pair(
     # 9. Save Transformation Matrix
     # ==========================================
 
-    transform_path = (
-        output_dir / "transform.npy"
-    )
+    transform_path = None
 
-    np.save(
-        transform_path,
-        transform_matrix,
-        allow_pickle=False,
-    )
+    if transform_matrix is not None:
+
+        transform_path = (
+            output_dir / "transform.npy"
+        )
+
+        np.save(
+            transform_path,
+            transform_matrix,
+            allow_pickle=False,
+        )
 
     # ==========================================
     # 10. Collect Metadata
@@ -525,10 +574,14 @@ def reconstruct_pair(
         & np.isfinite(afm.height_map)
     )
 
-    sem_valid = (
-        np.asarray(sem.valid_mask, dtype=bool)
-        & np.isfinite(sem.image)
-    )
+    sem_valid = None
+
+    if sem is not None:
+
+        sem_valid = (
+            np.asarray(sem.valid_mask, dtype=bool)
+            & np.isfinite(sem.image)
+        )
 
     reconstructed_valid = (
         np.asarray(reconstructed_afm.valid_mask, dtype=bool)
@@ -550,6 +603,15 @@ def reconstruct_pair(
             "height discontinuities.",
             "Upsampling does not create new AFM measurements.",
         ]
+
+    elif reconstruction_result.method == "bilinear_upsampling":
+
+        pipeline = "AFM Bilinear Height Map Reconstruction"
+
+        limitations = [
+            "Reconstructed heights are interpolated values.",
+            "Upsampling does not create new AFM measurements.",
+    ]
 
     else:
 
@@ -581,22 +643,27 @@ def reconstruct_pair(
 
             "afm_path": str(afm.source_path),
 
-            "sem_path": str(sem.source_path),
-
+            "sem_path": (
+                str(sem.source_path)
+                if sem is not None else None
+            ),
+    
             "transform_source": transform_source,
 
         },
 
 
-        "registration": {
+        "registration": (
+            {
 
             "method": "provided_affine_transform",
 
             "transform_direction": "AFM to SEM",
 
             "transform_matrix": transform_matrix.tolist(),
-
-        },
+            }
+            if transform_matrix is not None else None
+        ),
 
         "afm": {
 
@@ -620,15 +687,17 @@ def reconstruct_pair(
 
         },
 
-        "sem": {
+        "sem": (
+            {
 
             "shape": list(sem.image.shape),
 
             "valid_pixels": int(
                 np.count_nonzero(sem_valid)
             ),
-
-        },
+            }
+              if sem is not None else None
+        ),
 
         "reconstruction": {
             **reconstruction_result.metadata,
@@ -643,7 +712,10 @@ def reconstruct_pair(
                 reconstructed_afm.height_map.shape
             ),
 
-            "transform_matrix": texture_transform.tolist(), 
+            "transform_matrix": (
+                texture_transform.tolist()
+                if texture_transform is not None else None
+            ), 
             
             "height_unit": afm.height_unit,
             "height_min": (
@@ -725,6 +797,10 @@ def reconstruct_pair(
         afm_visualization_path=afm_visualization_path,
 
         reconstructed_height_map_path=reconstructed_height_map_path,
+
+        reconstructed_height_map_visualization_path=(
+            reconstructed_height_map_visualization_path
+        ),
 
         textured_visualization_path=textured_visualization_path,
 
@@ -869,6 +945,7 @@ def register_pair(
                 "sem_original.png",
                 "registered_afm.png",
                 "registration_overlay.png",
+                "registration_edge_overlay.png",
                 "landmark_diagnostics.png",
             ])
 
